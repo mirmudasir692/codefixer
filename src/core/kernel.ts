@@ -1,5 +1,5 @@
 import path from "node:path";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { codeAgent } from "./agent.js";
 import { registry } from "./registry.js";
 import { safeParse, extractTextToolCalls, logger, mutationPath } from "../utils/index.js";
@@ -25,25 +25,31 @@ const MUTATING_TOOLS = new Set([
 export async function runTurn(userInput: string, history: string): Promise<TurnResult> {
   let workingHistory = history;
 
-  const fileMentions = [...userInput.matchAll(/@([a-zA-Z0-9_.\-/]+)/g)]
-    .map((m) => m[1])
-    .filter((p) => {
-      try {
-        const full = path.resolve(process.cwd(), p);
-        return existsSync(full) && statSync(full).isFile();
-      } catch {
-        return false;
-      }
-    });
+  const mentions = [...new Set([...userInput.matchAll(/@([a-zA-Z0-9_.\-/]+)/g)].map((m) => m[1]))];
 
-  if (fileMentions.length > 0) {
+  if (mentions.length > 0) {
     const attachedSnippets: string[] = [];
-    for (const filePath of fileMentions) {
+    for (const mentionPath of mentions) {
       try {
-        const full = path.resolve(process.cwd(), filePath);
-        const raw = readFileSync(full, "utf-8");
-        const preview = raw.length > 4000 ? raw.slice(0, 4000) + "\n... [truncated]" : raw;
-        attachedSnippets.push(`[Attached context for @${filePath}]:\n\`\`\`\n${preview}\n\`\`\``);
+        const full = path.resolve(process.cwd(), mentionPath);
+        if (!existsSync(full)) continue;
+        const stat = statSync(full);
+        if (stat.isFile()) {
+          const raw = readFileSync(full, "utf-8");
+          const preview = raw.length > 4000 ? raw.slice(0, 4000) + "\n... [truncated]" : raw;
+          attachedSnippets.push(
+            `[Attached context for @${mentionPath} (${full})]:\n\`\`\`\n${preview}\n\`\`\``,
+          );
+        } else if (stat.isDirectory()) {
+          const entries = readdirSync(full, { withFileTypes: true })
+            .slice(0, 50)
+            .map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+          const listing = entries.length > 0 ? entries.join("\n") : "(empty directory)";
+          attachedSnippets.push(
+            `[Attached directory for @${mentionPath} (${full})]:\n${listing}\n` +
+              `Note: @${mentionPath} refers to the directory "${full}". Place or inspect any files requested for @${mentionPath} inside "${full}".`,
+          );
+        }
       } catch {}
     }
     if (attachedSnippets.length > 0) {
