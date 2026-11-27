@@ -41,6 +41,7 @@ import { webFetchTool, webSearchTool, httpRequestTool } from "./web.js";
 import { askUserTool, notifyUserTool } from "./interaction.js";
 import { envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool } from "./env.js";
 import { delegateTaskTool, scheduleTaskTool, editNotebookTool } from "./advanced.js";
+import { githubTools } from "./github.js";
 
 // Core File System
 registry.register("list_directory", listDirectoryTool);
@@ -101,6 +102,11 @@ registry.register("delegate_task", delegateTaskTool);
 registry.register("schedule_task", scheduleTaskTool);
 registry.register("edit_notebook", editNotebookTool);
 
+// GitHub (@github-tools/sdk)
+for (const [name, tool] of Object.entries(githubTools)) {
+  registry.register(name, tool);
+}
+
 export const toolsByName = registry.getMap();
 export const allTools: CallTools = registry.getAll();
 
@@ -150,4 +156,5 @@ export {
   delegateTaskTool,
   scheduleTaskTool,
   editNotebookTool,
+  githubTools,
 };
