@@ -10,9 +10,17 @@ export function assertInsideProject(target, rootDir = process.cwd()) {
     return resolved;
 }
 export function mutationPath(args) {
-    if (args && typeof args === "object" && "path" in args) {
-        const p = args.path;
-        return typeof p === "string" ? p : "";
+    if (args && typeof args === "object") {
+        if ("path" in args && typeof args.path === "string") {
+            return args.path;
+        }
+        if ("destination" in args &&
+            typeof args.destination === "string") {
+            return args.destination;
+        }
+        if ("source" in args && typeof args.source === "string") {
+            return args.source;
+        }
     }
     return "";
 }

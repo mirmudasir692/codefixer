@@ -51,7 +51,6 @@ registry.register("insert_file", insertFileTool);
 registry.register("replace_lines", replaceLinesTool);
 registry.register("delete_file", deleteFileTool);
 registry.register("move_file", moveFileTool);
-registry.register("rename_file", moveFileTool);
 registry.register("copy_file", copyFileTool);
 registry.register("apply_patch", applyPatchTool);
 registry.register("multi_edit", multiEditTool);
