@@ -1,0 +1,51 @@
+import { llm } from "mirascope";
+import { z } from "zod";
+import { createBrowserCodeTool } from "@cloudflare/codemode/browser";
+import "../tools/index.js";
+import { registry } from "../core/registry.js";
+import { buildCodemodeToolDescriptors, DIRECT_CONTROL_TOOLS } from "./adapter.js";
+import { LocalVmExecutor } from "./executor.js";
+export function createCodemodeTools(options = {}) {
+    const executor = new LocalVmExecutor({ timeoutMs: options.timeoutMs });
+    const descriptors = buildCodemodeToolDescriptors();
+    const browserCodeTool = createBrowserCodeTool({
+        tools: descriptors,
+        executor,
+    });
+    const codemodeTool = llm.defineTool({
+        name: "codemode",
+        description: browserCodeTool.description,
+        validator: z.object({
+            code: z
+                .string()
+                .describe("An async JavaScript arrow function (e.g. `async () => { const r = await codemode.read_file({ path: 'package.json' }); return r; }`)."),
+        }),
+        tool: async ({ code }) => {
+            try {
+                const output = await browserCodeTool.execute({ code });
+                const normalized = JSON.parse(JSON.stringify(output.result ?? null));
+                return {
+                    ok: true,
+                    result: normalized,
+                    logs: output.logs ?? [],
+                    error: null,
+                };
+            }
+            catch (err) {
+                const message = err instanceof Error ? err.message : String(err);
+                return { ok: false, result: null, logs: [], error: message };
+            }
+        },
+    });
+    const controlTools = [];
+    for (const name of DIRECT_CONTROL_TOOLS) {
+        const tool = registry.get(name);
+        if (tool) {
+            controlTools.push(tool);
+        }
+    }
+    return {
+        codemodeTool: codemodeTool,
+        tools: [codemodeTool, ...controlTools],
+    };
+}

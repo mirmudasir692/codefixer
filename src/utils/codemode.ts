@@ -1,0 +1,60 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { ResolvedProvider } from "@cloudflare/codemode/browser";
+import type { JSONSchema7 } from "json-schema";
+import { z } from "zod";
+import type { CodemodeToolHook, RegisteredTool } from "../types/index.js";
+
+const turnHookStorage = new AsyncLocalStorage<CodemodeToolHook>();
+
+export function runWithCodemodeHook<T>(hook: CodemodeToolHook, fn: () => Promise<T>): Promise<T> {
+  return turnHookStorage.run(hook, fn);
+}
+
+export function getCodemodeHook(): CodemodeToolHook | undefined {
+  return turnHookStorage.getStore();
+}
+
+export function isResolvedProviderArray(
+  providersOrFns: ResolvedProvider[] | Record<string, (...args: unknown[]) => Promise<unknown>>,
+): providersOrFns is ResolvedProvider[] {
+  return Array.isArray(providersOrFns);
+}
+
+export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Code Mode execution timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+export function isToolLike(tool: RegisteredTool): tool is RegisteredTool & Record<string, unknown> {
+  return (typeof tool === "object" || typeof tool === "function") && tool !== null;
+}
+
+export function extractToolInputSchema(tool: RegisteredTool): JSONSchema7 | null {
+  if (!isToolLike(tool)) return null;
+
+  if ("parameters" in tool && tool.parameters && typeof tool.parameters === "object") {
+    return tool.parameters as JSONSchema7;
+  }
+  if ("validator" in tool && tool.validator && typeof tool.validator === "object") {
+    try {
+      return z.toJSONSchema(tool.validator as z.ZodType) as JSONSchema7;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function extractToolDescription(tool: RegisteredTool): string | undefined {
+  if (isToolLike(tool) && "description" in tool) {
+    return typeof tool.description === "string" ? tool.description : undefined;
+  }
+  return undefined;
+}

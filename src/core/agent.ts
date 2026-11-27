@@ -1,5 +1,6 @@
 import { llm } from "mirascope";
-import { allTools } from "../tools/index.js";
+import { createCodemodeTools } from "../codemode/index.js";
+import { registry } from "./registry.js";
 import type { ConfiguredModel } from "../types/index.js";
 import {
   getProviderLabel,
@@ -77,6 +78,9 @@ export function createCodeAgent(model = MODEL_ID) {
   if (!model) {
     throw new Error("No model configured. Please run /configure-model or set CODEFIXER_MODEL.");
   }
+  const { codemodeTool, tools: codemodeTools } = createCodemodeTools();
+  registry.register("codemode", codemodeTool);
+
   return llm.defineCall<{
     history: string;
     input: string;
@@ -84,7 +88,7 @@ export function createCodeAgent(model = MODEL_ID) {
     model,
     maxTokens: 2048,
     temperature: 0,
-    tools: allTools,
+    tools: codemodeTools,
     template: ({ history, input }) =>
       `
 You are Codefixer, an expert AI terminal coding assistant running directly inside the user's project.
@@ -114,10 +118,12 @@ CRITICAL RULES:
    - Format cleanly with bullet points, short section titles, and backticks for filenames and identifiers.
    - Be direct, professional, and accurate.
 
-4. Tool Rules:
+4. Tool Rules (Code Mode):
+   - Use the \`codemode\` tool to write an async JavaScript arrow function that calls \`codemode.<toolName>(...)\` to inspect files, search, edit, run shell/tests, or interact with GitHub.
+   - Batch related operations (e.g. \`glob\` + \`read_many_files\` or \`grep\` + \`edit_file\`) inside a single \`codemode\` script and \`return\` only the concise result you need.
    - Read a file once; do not repeatedly read the same file.
    - Use strict JSON arguments for tool calls.
-   - When the user asks an informational question, answer in plain text after gathering context with inspection tools.
+   - When the user asks an informational question, answer in plain text after gathering context with \`codemode\`.
    - When code changes are complete and verified, call finish with a concise summary.
 `.trim(),
   });

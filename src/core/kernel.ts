@@ -2,7 +2,13 @@ import path from "node:path";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { codeAgent } from "./agent.js";
 import { registry } from "./registry.js";
-import { safeParse, extractTextToolCalls, logger, mutationPath } from "../utils/index.js";
+import {
+  safeParse,
+  extractTextToolCalls,
+  logger,
+  mutationPath,
+  runWithCodemodeHook,
+} from "../utils/index.js";
 import type { TurnResult, StopReason, AgentCallResponse } from "../types/index.js";
 
 const MAX_TOOL_ROUNDS = 20;
@@ -85,6 +91,30 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       userInput,
     );
 
+  const executeWithCodemodeHook = <T>(fn: () => Promise<T>): Promise<T> =>
+    runWithCodemodeHook((toolName, toolArgs, stage, result) => {
+      if (!MUTATING_TOOLS.has(toolName)) return;
+      const targetPath = mutationPath(toolArgs);
+      if (stage === "before") {
+        const used = mutationCounts.get(targetPath) ?? 0;
+        if (targetPath && used >= MAX_FILE_MUTATIONS) {
+          stopReason = "mutation-limit";
+          throw new Error(
+            `[${toolName} BLOCKED] ${targetPath} has already been modified ${used} times in this turn. Stop editing and summarize what was done.`,
+          );
+        }
+        return;
+      }
+      const outObj = result as { ok?: boolean } | null;
+      if (outObj?.ok !== false) {
+        const used = (mutationCounts.get(targetPath) ?? 0) + 1;
+        mutationCounts.set(targetPath, used);
+        totalMutations++;
+        if (targetPath) changedFiles.add(targetPath);
+        if (used >= MAX_FILE_MUTATIONS) stopReason = "mutation-limit";
+      }
+    }, fn);
+
   while (true) {
     if (response.toolCalls && response.toolCalls.length > 0) {
       if (++rounds > MAX_TOOL_ROUNDS) {
@@ -104,7 +134,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
 
       let outputs: unknown;
       try {
-        outputs = await response.executeTools();
+        outputs = await executeWithCodemodeHook(() => response.executeTools());
       } catch (e: unknown) {
         const err = e instanceof Error ? e : new Error(String(e));
         logger.toolError("tool batch", err);
@@ -195,7 +225,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
 
       try {
         executedThisRound++;
-        const out = await registry.execute(call.name, args);
+        const out = await executeWithCodemodeHook(() => registry.execute(call.name, args));
         executedCalls.add(callKey);
         const outObj = out as { ok?: boolean } | null;
         if (MUTATING_TOOLS.has(call.name) && outObj?.ok !== false) {
