@@ -13,7 +13,7 @@ export type TurnResult = {
   finishSummary?: string;
 };
 
-export type StopReason = "mutation-limit" | "round-limit" | "stalled" | null;
+export type StopReason = "mutation-limit" | "round-limit" | "stalled" | "tool-error" | null;
 
 export type ParsedToolCall = {
   name: string;

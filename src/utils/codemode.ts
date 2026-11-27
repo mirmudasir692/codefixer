@@ -1,5 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ResolvedProvider } from "@cloudflare/codemode/browser";
+import type {
+  JsonSchemaExecutableToolDescriptors,
+  ResolvedProvider,
+} from "@cloudflare/codemode/browser";
 import type { JSONSchema7 } from "json-schema";
 import { z } from "zod";
 import type { CodemodeToolHook, RegisteredTool } from "../types/index.js";
@@ -57,4 +60,45 @@ export function extractToolDescription(tool: RegisteredTool): string | undefined
     return typeof tool.description === "string" ? tool.description : undefined;
   }
   return undefined;
+}
+
+export function extractToolError(result: unknown): string | null {
+  if (!result || typeof result !== "object") return null;
+  const { ok, error } = result as { ok?: unknown; error?: unknown };
+  if (ok !== false) return null;
+  return typeof error === "string" && error.length > 0 ? error : "Tool returned ok: false";
+}
+
+export function toolCallKey(name: string, args: unknown): string {
+  return `${name}:${JSON.stringify(args ?? null)}`;
+}
+
+export function formatCompactToolSignature(name: string, inputSchema: JSONSchema7): string {
+  const props = inputSchema.properties;
+  if (!props || typeof props !== "object") {
+    return `${name}({})`;
+  }
+  const required = new Set(Array.isArray(inputSchema.required) ? inputSchema.required : []);
+  const params = Object.keys(props).map((key) => (required.has(key) ? key : `${key}?`));
+  return params.length > 0 ? `${name}({ ${params.join(", ")} })` : `${name}({})`;
+}
+
+export function buildCompactToolIndex(descriptors: JsonSchemaExecutableToolDescriptors): string {
+  return Object.entries(descriptors)
+    .map(([name, desc]) => formatCompactToolSignature(name, desc.inputSchema))
+    .join("\n");
+}
+
+export function buildCodemodeDescription(descriptors: JsonSchemaExecutableToolDescriptors): string {
+  const index = buildCompactToolIndex(descriptors);
+  return [
+    "Execute an async JavaScript arrow function against the `codemode` tools API.",
+    "Do NOT use TypeScript syntax, and do NOT define named functions.",
+    "Call `await codemode.describe(name)` or `await codemode.searchTools(query)` to inspect full parameter schemas/descriptions when needed.",
+    "",
+    "Available tools on `codemode`:",
+    index,
+    "",
+    'Example: async () => { const r = await codemode.read_file({ path: "package.json" }); return r; }',
+  ].join("\n");
 }

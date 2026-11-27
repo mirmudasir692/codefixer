@@ -8,11 +8,16 @@ import {
   logger,
   mutationPath,
   runWithCodemodeHook,
+  extractToolError,
+  toolCallKey,
 } from "../utils/index.js";
 import type { TurnResult, StopReason, AgentCallResponse } from "../types/index.js";
 
 const MAX_TOOL_ROUNDS = 20;
 const MAX_FILE_MUTATIONS = 3;
+const MAX_REPEATED_FAILURES = 2;
+const DUPLICATE_CALL_NOTICE =
+  "STOP: this exact tool call already ran in this turn and its result is above. Do not repeat it. Change the arguments (check them with codemode.describe(name)) or answer the user in plain English.";
 const MUTATING_TOOLS = new Set([
   "write_file",
   "edit_file",
@@ -91,8 +96,25 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       userInput,
     );
 
+  const failureCounts = new Map<string, number>();
+  const fatalErrors: string[] = [];
+
   const executeWithCodemodeHook = <T>(fn: () => Promise<T>): Promise<T> =>
     runWithCodemodeHook((toolName, toolArgs, stage, result) => {
+      if (stage === "before" && fatalErrors.length > 0) {
+        throw new Error(`Aborted: ${fatalErrors[0]}`);
+      }
+      if (stage === "after") {
+        const failure = extractToolError(result);
+        if (failure) {
+          const count = (failureCounts.get(failure) ?? 0) + 1;
+          failureCounts.set(failure, count);
+          if (count >= MAX_REPEATED_FAILURES && fatalErrors.length === 0) {
+            fatalErrors.push(failure);
+          }
+          return;
+        }
+      }
       if (!MUTATING_TOOLS.has(toolName)) return;
       const targetPath = mutationPath(toolArgs);
       if (stage === "before") {
@@ -132,6 +154,19 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         }
       }
 
+      const callKeys = response.toolCalls.map((c) => toolCallKey(c.name, safeParse(c.args)));
+      if (!hasFinish && callKeys.every((key) => executedCalls.has(key))) {
+        if (++stalledRounds >= 2) {
+          stopReason = "stalled";
+          finished = true;
+          break;
+        }
+        response = (await response.resume(DUPLICATE_CALL_NOTICE)) as unknown as AgentCallResponse;
+        continue;
+      }
+      stalledRounds = 0;
+      for (const key of callKeys) executedCalls.add(key);
+
       let outputs: unknown;
       try {
         outputs = await executeWithCodemodeHook(() => response.executeTools());
@@ -154,7 +189,9 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         if (used >= MAX_FILE_MUTATIONS) stopReason = "mutation-limit";
       }
 
-      if (hasFinish || stopReason === "mutation-limit") {
+      if (fatalErrors.length > 0) stopReason = "tool-error";
+
+      if (hasFinish || stopReason === "mutation-limit" || stopReason === "tool-error") {
         finished = true;
         break;
       }
@@ -254,6 +291,12 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       break;
     }
 
+    if (fatalErrors.length > 0) {
+      stopReason = "tool-error";
+      finished = true;
+      break;
+    }
+
     if (executedThisRound === 0) {
       if (++stalledRounds >= 2) {
         stopReason = "stalled";
@@ -300,7 +343,9 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
     answer = "✓ Done.";
   }
 
-  if (stopReason) {
+  if (stopReason === "tool-error") {
+    answer = `⚠ Stopped: a tool kept failing with the same error — ${fatalErrors[0]}`;
+  } else if (stopReason) {
     if (totalMutations === 0) {
       answer = wantsChange
         ? "⚠ Nothing was changed — I couldn't complete that. Try rephrasing, or reply to continue."

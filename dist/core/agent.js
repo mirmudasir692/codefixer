@@ -1,9 +1,11 @@
 import { llm } from "mirascope";
 import { createCodemodeTools } from "../codemode/index.js";
+import { detectGithubRepoContext } from "../tools/github.js";
 import { registry } from "./registry.js";
 import { getProviderLabel, getActiveModelName, getConfiguredModel, setActiveModelName, } from "./models.js";
 import { getActiveTui } from "../ui/tui.js";
 import { logger } from "../utils/logger.js";
+import { detectGitBranches } from "../utils/git.js";
 export let MODEL_ID = process.env.CODEFIXER_MODEL ?? "";
 let activeConfiguredModel = null;
 export function getActiveConfiguredModel() {
@@ -59,6 +61,14 @@ export function createCodeAgent(model = MODEL_ID) {
     }
     const { codemodeTool, tools: codemodeTools } = createCodemodeTools();
     registry.register("codemode", codemodeTool);
+    const githubContext = detectGithubRepoContext();
+    const { current, defaultBranch } = detectGitBranches();
+    const branchRule = defaultBranch
+        ? ` The default branch is "${defaultBranch}"${current && current !== defaultBranch ? ` and the current local branch is "${current}"` : ""}. Never guess branch names like "master"; omit sha/ref to use the default branch, or pass a commit SHA returned by an earlier call.`
+        : " Never guess branch names; omit sha/ref to use the default branch.";
+    const githubRule = githubContext
+        ? `\n   - This project's GitHub repository is ${githubContext.owner}/${githubContext.repo}. GitHub tools default owner and repo to it, so omit them unless the user names another repository.${branchRule}\n   - For the latest commit: call listCommits({ perPage: 1 }), then getCommit({ ref: <sha from that result> }) for changed files.`
+        : "";
     return llm.defineCall({
         model,
         maxTokens: 2048,
@@ -98,6 +108,9 @@ CRITICAL RULES:
    - Read a file once; do not repeatedly read the same file.
    - Use strict JSON arguments for tool calls.
    - When the user asks an informational question, answer in plain text after gathering context with \`codemode\`.
+   - Never invent placeholder arguments such as "user", "repo", or "master" for owner, repo, dates, or IDs.${githubRule}
+   - If you are unsure of a tool's arguments, call \`codemode.describe(name)\` or \`codemode.searchTools(query)\` first.
+   - If a tool returns ok: false, do not repeat the same call. Fix the arguments, or if it is an authentication or configuration error, stop and tell the user exactly how to fix it.
    - When code changes are complete and verified, call finish with a concise summary.
 `.trim(),
     });

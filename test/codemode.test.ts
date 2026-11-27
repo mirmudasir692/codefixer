@@ -1,7 +1,22 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { LocalVmExecutor, createCodemodeTools } from "../src/codemode/index.js";
-import { runWithCodemodeHook } from "../src/utils/index.js";
+import { extractToolError, runWithCodemodeHook, toolCallKey } from "../src/utils/index.js";
+
+describe("codemode utils", () => {
+  test("extractToolError detects ok: false results", () => {
+    assert.equal(extractToolError({ ok: false, error: "auth required" }), "auth required");
+    assert.equal(extractToolError({ ok: false }), "Tool returned ok: false");
+    assert.equal(extractToolError({ ok: true }), null);
+    assert.equal(extractToolError("text"), null);
+    assert.equal(extractToolError(null), null);
+  });
+
+  test("toolCallKey is stable for identical calls", () => {
+    assert.equal(toolCallKey("codemode", { code: "x" }), toolCallKey("codemode", { code: "x" }));
+    assert.notEqual(toolCallKey("codemode", { code: "x" }), toolCallKey("codemode", { code: "y" }));
+  });
+});
 
 describe("LocalVmExecutor", () => {
   test("executes async arrow function with provider fns and captures console logs", async () => {
@@ -53,7 +68,7 @@ describe("LocalVmExecutor", () => {
 });
 
 describe("createCodemodeTools", () => {
-  test("builds codemode tool with generated types and keeps control tools separate", async () => {
+  test("builds compact codemode tool description and keeps control tools separate", async () => {
     const { codemodeTool, tools } = createCodemodeTools();
     const names = tools.map((t) => ("name" in t ? t.name : ""));
 
@@ -63,9 +78,50 @@ describe("createCodemodeTools", () => {
     assert.ok(names.includes("notify_user"));
     assert.equal(names.length, 4);
 
-    assert.ok(codemodeTool.description.includes("read_file:"));
-    assert.ok(codemodeTool.description.includes("list_directory:"));
-    assert.ok(!codemodeTool.description.includes("finish:"));
+    assert.ok(codemodeTool.description.length < 6000);
+    assert.ok(codemodeTool.description.includes("read_file("));
+    assert.ok(codemodeTool.description.includes("list_directory("));
+    assert.ok(!codemodeTool.description.includes("finish("));
+  });
+
+  test("reports inner tool failures as codemode failures", async () => {
+    const { codemodeTool } = createCodemodeTools();
+    const raw = await codemodeTool.execute({
+      id: "test-failure",
+      name: "codemode",
+      args: JSON.stringify({
+        code: `async () => await codemode.read_file({ path: "does-not-exist-xyz.txt" })`,
+      }),
+    });
+    const payload = raw as { result?: { ok: boolean; error: string | null } };
+    assert.equal(payload.result?.ok, false);
+    assert.ok(payload.result?.error?.includes("Do not retry the same call"));
+  });
+
+  test("supports describe and searchTools discovery inside sandbox", async () => {
+    const { codemodeTool } = createCodemodeTools();
+    const raw = await codemodeTool.execute({
+      id: "test-discovery",
+      name: "codemode",
+      args: JSON.stringify({
+        code: `async () => {
+          const info = await codemode.describe("read_file");
+          const found = await codemode.searchTools("commit");
+          return {
+            described: info.ok && info.name === "read_file" && Boolean(info.inputSchema),
+            foundAny: found.ok && Array.isArray(found.matches) && found.matches.length > 0,
+          };
+        }`,
+      }),
+    });
+
+    const payload = raw as {
+      result?: { ok: boolean; result: { described: boolean; foundAny: boolean } };
+      error?: unknown;
+    };
+    assert.equal(payload.error ?? null, null);
+    assert.equal(payload.result?.ok, true);
+    assert.deepEqual(payload.result?.result, { described: true, foundAny: true });
   });
 
   test("executes registered tools inside sandbox and triggers turn hook", async () => {

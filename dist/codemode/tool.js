@@ -3,14 +3,18 @@ import { z } from "zod";
 import { createBrowserCodeTool } from "@cloudflare/codemode/browser";
 import "../tools/index.js";
 import { registry } from "../core/registry.js";
+import { buildCodemodeDescription, extractToolError } from "../utils/index.js";
+const FAILURE_HINT = "Do not retry the same call. Check arguments with codemode.describe(name), or if this is an authentication/configuration error, stop and tell the user how to fix it";
 import { buildCodemodeToolDescriptors, DIRECT_CONTROL_TOOLS } from "./adapter.js";
 import { LocalVmExecutor } from "./executor.js";
 export function createCodemodeTools(options = {}) {
     const executor = new LocalVmExecutor({ timeoutMs: options.timeoutMs });
     const descriptors = buildCodemodeToolDescriptors();
+    const description = buildCodemodeDescription(descriptors);
     const browserCodeTool = createBrowserCodeTool({
         tools: descriptors,
         executor,
+        description,
     });
     const codemodeTool = llm.defineTool({
         name: "codemode",
@@ -24,16 +28,17 @@ export function createCodemodeTools(options = {}) {
             try {
                 const output = await browserCodeTool.execute({ code });
                 const normalized = JSON.parse(JSON.stringify(output.result ?? null));
+                const innerError = extractToolError(normalized);
                 return {
-                    ok: true,
+                    ok: innerError === null,
                     result: normalized,
                     logs: output.logs ?? [],
-                    error: null,
+                    error: innerError === null ? null : `${innerError}. ${FAILURE_HINT}`,
                 };
             }
             catch (err) {
                 const message = err instanceof Error ? err.message : String(err);
-                return { ok: false, result: null, logs: [], error: message };
+                return { ok: false, result: null, logs: [], error: `${message}. ${FAILURE_HINT}` };
             }
         },
     });
