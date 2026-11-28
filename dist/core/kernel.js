@@ -1,7 +1,9 @@
 import path from "node:path";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { codeAgent } from "./agent.js";
+import { codeAgent, MODEL_ID } from "./agent.js";
 import { registry } from "./registry.js";
+import { buildProjectContext, markProjectContextDirty } from "./projectContext.js";
+import { repoMapper } from "./repomap.js";
 import { safeParse, extractTextToolCalls, logger, mutationPath, runWithCodemodeHook, extractToolError, toolCallKey, } from "../utils/index.js";
 const MAX_TOOL_ROUNDS = 20;
 const MAX_FILE_MUTATIONS = 3;
@@ -24,7 +26,12 @@ const MUTATING_TOOLS = new Set([
     "format_file",
 ]);
 export async function runTurn(userInput, history) {
-    let workingHistory = history;
+    const projectContext = await buildProjectContext({ modelName: MODEL_ID });
+    let workingHistory = projectContext
+        ? history
+            ? `${projectContext}\n\n${history}`
+            : projectContext
+        : history;
     const mentions = [...new Set([...userInput.matchAll(/@([a-zA-Z0-9_.\-/]+)/g)].map((m) => m[1]))];
     if (mentions.length > 0) {
         const attachedSnippets = [];
@@ -110,8 +117,11 @@ export async function runTurn(userInput, history) {
             const used = (mutationCounts.get(targetPath) ?? 0) + 1;
             mutationCounts.set(targetPath, used);
             totalMutations++;
-            if (targetPath)
+            if (targetPath) {
                 changedFiles.add(targetPath);
+                repoMapper.invalidate(targetPath);
+                markProjectContextDirty();
+            }
             if (used >= MAX_FILE_MUTATIONS)
                 stopReason = "mutation-limit";
         }
@@ -171,8 +181,11 @@ export async function runTurn(userInput, history) {
                 const used = (mutationCounts.get(p) ?? 0) + 1;
                 mutationCounts.set(p, used);
                 totalMutations++;
-                if (p)
+                if (p) {
                     changedFiles.add(p);
+                    repoMapper.invalidate(p);
+                    markProjectContextDirty();
+                }
                 if (used >= MAX_FILE_MUTATIONS)
                     stopReason = "mutation-limit";
             }
@@ -245,8 +258,11 @@ export async function runTurn(userInput, history) {
                     mutationCounts.set(targetPath, (mutationCounts.get(targetPath) ?? 0) + 1);
                     totalMutations++;
                     mutatedThisRound.push(targetPath);
-                    if (targetPath)
+                    if (targetPath) {
                         changedFiles.add(targetPath);
+                        repoMapper.invalidate(targetPath);
+                        markProjectContextDirty();
+                    }
                 }
                 results.push(`[${call.name} result]\n${serializedOut}`);
             }

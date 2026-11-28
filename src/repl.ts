@@ -21,6 +21,8 @@ import type { ConfiguredModel } from "./types/index.js";
 import { runTurn } from "./loop.js";
 import { resetSession } from "./session.js";
 import { historyManager } from "./core/history.js";
+import { memoryStore, type MemoryCategory } from "./core/memory.js";
+import { markProjectContextDirty } from "./core/projectContext.js";
 import { logger, usePromptInterface, promptInput, getVersion } from "./utils/index.js";
 import { Tui, setActiveTui, getActiveTui } from "./ui/tui.js";
 import { lspManager } from "./lsp/index.js";
@@ -68,6 +70,7 @@ async function handleInput(
     logger.info("  /revert <n>          Revert all changes made from message n onward");
     logger.info("  /revert <id>         Revert to a specific checkpoint ID");
     logger.info("  /revert file <path>  Revert a specific file to its previous state");
+    logger.info("  /memory              List, add, remove, or clear project memory");
     logger.info("  exit / quit          Exit the REPL\n");
     return false;
   }
@@ -198,6 +201,72 @@ async function handleInput(
         logger.info(`\n✓ Switched model to ${updated}\n`);
       }
     }
+    return false;
+  }
+
+  if (trimmed === "/memory" || trimmed.startsWith("/memory ")) {
+    const rest = trimmed.slice("/memory".length).trim();
+    if (!rest) {
+      const entries = await memoryStore.list();
+      if (entries.length === 0) {
+        logger.info("\nNo project memory saved yet.\n");
+      } else {
+        logger.info("\nProject Memory:");
+        for (const e of entries) {
+          logger.info(`  • [${e.id}] (${e.category}) ${e.text}`);
+        }
+        logger.info("");
+      }
+      return false;
+    }
+
+    if (rest === "clear") {
+      await memoryStore.clear();
+      markProjectContextDirty();
+      logger.info("\n✓ Cleared project memory.\n");
+      return false;
+    }
+
+    if (rest.startsWith("rm ")) {
+      const id = rest.slice(3).trim();
+      if (!id) {
+        logger.warn("\nUsage: /memory rm <id>\n");
+        return false;
+      }
+      const removed = await memoryStore.remove(id);
+      if (removed) {
+        markProjectContextDirty();
+        logger.info(`\n✓ Removed memory entry ${id}.\n`);
+      } else {
+        logger.warn(`\nMemory entry "${id}" not found.\n`);
+      }
+      return false;
+    }
+
+    if (rest.startsWith("add ")) {
+      const parts = rest.slice(4).trim().split(/\s+/);
+      const maybeCat = parts[0]?.toLowerCase();
+      const validCats = new Set(["conventions", "commands", "preferences", "facts"]);
+      let category: MemoryCategory = "facts";
+      let text = rest.slice(4).trim();
+      if (maybeCat && validCats.has(maybeCat) && parts.length > 1) {
+        category = maybeCat as MemoryCategory;
+        text = parts.slice(1).join(" ");
+      }
+      try {
+        const id = await memoryStore.add(category, text);
+        markProjectContextDirty();
+        logger.info(`\n✓ Saved memory [${id}] (${category}): ${text}\n`);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.warn(`\nFailed to save memory: ${msg}\n`);
+      }
+      return false;
+    }
+
+    logger.warn(
+      "\nUsage: /memory | /memory add [category] <text> | /memory rm <id> | /memory clear\n",
+    );
     return false;
   }
 

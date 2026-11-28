@@ -90,6 +90,8 @@ CRITICAL RULES:
    - Use glob to find files matching specific patterns (e.g. "**/*.ts", "src/**/*.json") instead of recursively walking directories.
    - Use grep to search file contents for function definitions, classes, variables, or error strings across the codebase before reading entire files.
    - Use file_outline to quickly inspect top-level symbols, exports, classes, and function signatures in a file without reading entire large files.
+   - If a Repository Map or Project Memory appears in the context, check it first and go straight to read_file on the relevant file instead of running repeated glob/grep calls.
+   - When you learn a durable fact (build/test command, convention, user preference), save it with memory_write. Do not save task-specific notes there.
    - Never stop with vague guesses like "it looks like the project might involve a backend" without reading the files first.
    - Never ask "Would you like me to proceed?" or "Do you have a specific file you want to inspect?". Act autonomously, inspect the relevant files, and provide a comprehensive, accurate answer.
 

@@ -43,6 +43,8 @@ import { envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool
 import { delegateTaskTool, scheduleTaskTool, editNotebookTool } from "./advanced.js";
 import { githubTools } from "./github.js";
 import { hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool } from "./lsp.js";
+import { memoryReadTool, memoryWriteTool } from "./memory.js";
+import { repoMapTool } from "./repomap.js";
 
 // Core File System
 registry.register("list_directory", listDirectoryTool);
@@ -112,6 +114,9 @@ registry.register("hover_info", hoverInfoTool);
 registry.register("go_to_implementation", goToImplementationTool);
 registry.register("rename_symbol", renameSymbolTool);
 registry.register("format_file", formatFileTool);
+registry.register("memory_read", memoryReadTool);
+registry.register("memory_write", memoryWriteTool);
+registry.register("repo_map", repoMapTool);
 
 export const toolsByName = registry.getMap();
 export const allTools: CallTools = registry.getAll();
@@ -167,4 +172,7 @@ export {
   goToImplementationTool,
   renameSymbolTool,
   formatFileTool,
+  memoryReadTool,
+  memoryWriteTool,
+  repoMapTool,
 };

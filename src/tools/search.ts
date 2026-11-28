@@ -2,7 +2,12 @@ import { llm } from "mirascope";
 import { z } from "zod";
 import { glob, stat, readFile } from "node:fs/promises";
 import path from "node:path";
-import { assertInsideProject, errorMessage } from "../utils/index.js";
+import {
+  assertInsideProject,
+  errorMessage,
+  detectOutlineLanguage,
+  extractSymbols,
+} from "../utils/index.js";
 
 const DEFAULT_IGNORED_DIRS = new Set([
   "node_modules",
@@ -514,155 +519,8 @@ export const fileOutlineTool = llm.defineTool({
 
       const content = buffer.toString("utf-8");
       const lines = content.split(/\r?\n/);
-      const ext = path.extname(resolved).toLowerCase();
-
-      let language = "unknown";
-      if ([".ts", ".tsx", ".mts", ".cts"].includes(ext)) language = "typescript";
-      else if ([".js", ".jsx", ".mjs", ".cjs"].includes(ext)) language = "javascript";
-      else if (ext === ".py") language = "python";
-      else if (ext === ".go") language = "go";
-      else if (ext === ".rs") language = "rust";
-      else if (ext === ".json") language = "json";
-      else if (ext === ".md") language = "markdown";
-
-      const symbols: Array<{
-        name: string;
-        kind: "function" | "class" | "interface" | "type" | "variable" | "enum" | "heading";
-        line: number;
-        signature: string;
-      }> = [];
-
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const trimmed = line.trim();
-        if (
-          !trimmed ||
-          trimmed.startsWith("//") ||
-          trimmed.startsWith("/*") ||
-          trimmed.startsWith("*")
-        ) {
-          continue;
-        }
-
-        // TypeScript / JavaScript
-        if (language === "typescript" || language === "javascript") {
-          let m = trimmed.match(
-            /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function(?:\s+([a-zA-Z0-9_$]+))?\s*(\([^)]*\))/,
-          );
-          if (m) {
-            symbols.push({
-              name: m[1] || "default (anonymous)",
-              kind: "function",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-
-          m = trimmed.match(
-            /^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([a-zA-Z0-9_$]+)/,
-          );
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "class",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-
-          m = trimmed.match(/^(?:export\s+)?interface\s+([a-zA-Z0-9_$]+)/);
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "interface",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-
-          m = trimmed.match(/^(?:export\s+)?type\s+([a-zA-Z0-9_$]+)\s*=/);
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "type",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-
-          m = trimmed.match(/^(?:export\s+)?enum\s+([a-zA-Z0-9_$]+)/);
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "enum",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-
-          m = trimmed.match(
-            /^(?:export\s+)?(?:const|let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[a-zA-Z0-9_$]+)\s*=>/,
-          );
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "function",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-
-          m = trimmed.match(/^export\s+(?:const|let|var)\s+([a-zA-Z0-9_$]+)/);
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "variable",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-        } else if (language === "python") {
-          let m = trimmed.match(/^(?:async\s+)?def\s+([a-zA-Z0-9_]+)\s*(\([^)]*\))/);
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "function",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-
-          m = trimmed.match(/^class\s+([a-zA-Z0-9_]+)/);
-          if (m) {
-            symbols.push({
-              name: m[1],
-              kind: "class",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-        } else if (language === "markdown") {
-          const m = trimmed.match(/^(#{1,6})\s+(.+)$/);
-          if (m) {
-            symbols.push({
-              name: m[2],
-              kind: "heading",
-              line: i + 1,
-              signature: trimmed.slice(0, 100),
-            });
-            continue;
-          }
-        }
-      }
+      const language = detectOutlineLanguage(resolved);
+      const symbols = extractSymbols(content, language);
 
       return {
         ok: true,
