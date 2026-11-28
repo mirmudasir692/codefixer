@@ -28,6 +28,7 @@ export interface RepoMapOptions {
 
 export interface RepoMapResult {
   map: string;
+  files: string[];
   filesIncluded: number;
   filesTotal: number;
   truncated: boolean;
@@ -229,7 +230,7 @@ export class RepoMapper {
         }
       }
     } catch {
-      return { map: "", filesIncluded: 0, filesTotal: 0, truncated: false };
+      return { map: "", files: [], filesIncluded: 0, filesTotal: 0, truncated: false };
     }
 
     collected.sort((a, b) => a.localeCompare(b));
@@ -282,7 +283,7 @@ export class RepoMapper {
     }
 
     if (activeFiles.length === 0) {
-      return { map: "", filesIncluded: 0, filesTotal: 0, truncated: false };
+      return { map: "", files: [], filesIncluded: 0, filesTotal: 0, truncated: false };
     }
 
     const knownSet = new Set(activeFiles);
@@ -324,25 +325,32 @@ export class RepoMapper {
       return {
         file,
         symbols: entry?.symbols ?? [],
-        score: inbound * 2 + symCount * 0.5 + entryBonus + focusBonus,
+        score: (symCount === 0 ? 0.1 : inbound * 2 + symCount * 0.5 + entryBonus) + focusBonus,
       };
     });
 
     scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
 
     const blocks: string[] = [];
+    const includedFiles: string[] = [];
     let usedChars = 0;
     let filesIncluded = 0;
     const reserveTail = 80;
+    const perFileLimit = maxTokens <= 500 ? 5 : MAX_SYMBOLS_PER_FILE;
+    const compactMode = maxTokens <= 500;
 
     for (const item of scored) {
       const lines = [item.file];
-      const syms = item.symbols.slice(0, MAX_SYMBOLS_PER_FILE);
+      const syms = item.symbols.slice(0, perFileLimit);
       for (const s of syms) {
-        lines.push(`  ${kindLabel(s.kind)} ${s.signature}`);
+        lines.push(
+          compactMode
+            ? `  ${kindLabel(s.kind)} ${s.name}`
+            : `  ${kindLabel(s.kind)} ${s.signature}`,
+        );
       }
-      if (item.symbols.length > MAX_SYMBOLS_PER_FILE) {
-        lines.push(`  ... +${item.symbols.length - MAX_SYMBOLS_PER_FILE} more symbols`);
+      if (item.symbols.length > perFileLimit) {
+        lines.push(`  ... +${item.symbols.length - perFileLimit} more symbols`);
       }
       const block = lines.join("\n");
       const cost = block.length + 1;
@@ -350,6 +358,7 @@ export class RepoMapper {
         break;
       }
       blocks.push(block);
+      includedFiles.push(item.file);
       usedChars += cost;
       filesIncluded++;
     }
@@ -363,6 +372,7 @@ export class RepoMapper {
 
     return {
       map: blocks.join("\n"),
+      files: includedFiles,
       filesIncluded,
       filesTotal: scored.length,
       truncated,

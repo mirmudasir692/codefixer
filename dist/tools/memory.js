@@ -41,9 +41,7 @@ export const memoryWriteTool = llm.defineTool({
     description: "Save, update, or remove durable project memory in .codefixer/memory.md. Use only for durable project facts (conventions, commands, preferences, facts); use scratchpad for temporary task notes.",
     validator: z.object({
         action: z.enum(["add", "update", "remove"]).describe("Operation to perform"),
-        category: categorySchema
-            .default("facts")
-            .describe("Memory category (used for add)"),
+        category: categorySchema.default("facts").describe("Memory category (used for add)"),
         text: z.string().optional().describe("Entry text (required for add and update, max 300 chars)"),
         id: z.string().optional().describe("Entry ID (required for update and remove)"),
     }),

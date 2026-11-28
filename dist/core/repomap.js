@@ -108,9 +108,7 @@ export class RepoMapper {
             this.cache = { version: CACHE_VERSION, files: {} };
             return;
         }
-        const resolved = path.isAbsolute(filePath)
-            ? filePath
-            : path.resolve(this.rootDir, filePath);
+        const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(this.rootDir, filePath);
         const rel = path.relative(this.rootDir, resolved).replace(/\\/g, "/");
         delete this.cache.files[rel];
     }
@@ -144,7 +142,10 @@ export class RepoMapper {
             const addTarget = (target) => {
                 if (!target)
                     return;
-                const norm = target.replace(/^\.\//, "").replace(/^dist\//, "src/").replace(/\.js$/, ".ts");
+                const norm = target
+                    .replace(/^\.\//, "")
+                    .replace(/^dist\//, "src/")
+                    .replace(/\.js$/, ".ts");
                 entries.add(norm);
                 entries.add(target.replace(/^\.\//, ""));
             };
@@ -193,7 +194,7 @@ export class RepoMapper {
             }
         }
         catch {
-            return { map: "", filesIncluded: 0, filesTotal: 0, truncated: false };
+            return { map: "", files: [], filesIncluded: 0, filesTotal: 0, truncated: false };
         }
         collected.sort((a, b) => a.localeCompare(b));
         const cache = await this.loadCache();
@@ -245,7 +246,7 @@ export class RepoMapper {
             catch { }
         }
         if (activeFiles.length === 0) {
-            return { map: "", filesIncluded: 0, filesTotal: 0, truncated: false };
+            return { map: "", files: [], filesIncluded: 0, filesTotal: 0, truncated: false };
         }
         const knownSet = new Set(activeFiles);
         const inboundCounts = new Map();
@@ -283,22 +284,27 @@ export class RepoMapper {
             return {
                 file,
                 symbols: entry?.symbols ?? [],
-                score: inbound * 2 + symCount * 0.5 + entryBonus + focusBonus,
+                score: (symCount === 0 ? 0.1 : inbound * 2 + symCount * 0.5 + entryBonus) + focusBonus,
             };
         });
         scored.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
         const blocks = [];
+        const includedFiles = [];
         let usedChars = 0;
         let filesIncluded = 0;
         const reserveTail = 80;
+        const perFileLimit = maxTokens <= 500 ? 5 : MAX_SYMBOLS_PER_FILE;
+        const compactMode = maxTokens <= 500;
         for (const item of scored) {
             const lines = [item.file];
-            const syms = item.symbols.slice(0, MAX_SYMBOLS_PER_FILE);
+            const syms = item.symbols.slice(0, perFileLimit);
             for (const s of syms) {
-                lines.push(`  ${kindLabel(s.kind)} ${s.signature}`);
+                lines.push(compactMode
+                    ? `  ${kindLabel(s.kind)} ${s.name}`
+                    : `  ${kindLabel(s.kind)} ${s.signature}`);
             }
-            if (item.symbols.length > MAX_SYMBOLS_PER_FILE) {
-                lines.push(`  ... +${item.symbols.length - MAX_SYMBOLS_PER_FILE} more symbols`);
+            if (item.symbols.length > perFileLimit) {
+                lines.push(`  ... +${item.symbols.length - perFileLimit} more symbols`);
             }
             const block = lines.join("\n");
             const cost = block.length + 1;
@@ -306,6 +312,7 @@ export class RepoMapper {
                 break;
             }
             blocks.push(block);
+            includedFiles.push(item.file);
             usedChars += cost;
             filesIncluded++;
         }
@@ -315,6 +322,7 @@ export class RepoMapper {
         }
         return {
             map: blocks.join("\n"),
+            files: includedFiles,
             filesIncluded,
             filesTotal: scored.length,
             truncated,

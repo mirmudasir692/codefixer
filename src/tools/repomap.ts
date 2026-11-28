@@ -6,7 +6,7 @@ import { assertInsideProject, errorMessage } from "../utils/index.js";
 export const repoMapTool = llm.defineTool({
   name: "repo_map",
   description:
-    "Generate a compact AST/symbol map of key files and exported symbols ranked by import importance. Use this to orient yourself in a codebase or subtree without reading full files.",
+    "Generate a compact AST/symbol map of key files and exported symbols ranked by import importance. Returns { ok, map (string), files (string[]), filesIncluded, filesTotal, truncated, error }. Read res.map directly or iterate res.files (do not use Object.keys on the result).",
   validator: z.object({
     path: z
       .string()
@@ -40,6 +40,7 @@ export const repoMapTool = llm.defineTool({
       return {
         ok: false,
         map: "",
+        files: [],
         filesIncluded: 0,
         filesTotal: 0,
         truncated: false,
