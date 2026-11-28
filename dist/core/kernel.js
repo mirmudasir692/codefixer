@@ -71,7 +71,7 @@ export async function runTurn(userInput, history) {
     let stopReason = null;
     let totalMutations = 0;
     let stalledRounds = 0;
-    const executedCalls = new Set();
+    const executedCalls = new Map();
     const mutationCounts = new Map();
     const changedFiles = new Set();
     const wantsChange = /\b(write|create|add|edit|change|modify|fix|implement|refactor|update|remove|delete|rename)\b/i.test(userInput);
@@ -122,13 +122,6 @@ export async function runTurn(userInput, history) {
                 break;
             }
             const hasFinish = response.toolCalls.some((c) => c.name === "finish");
-            for (const call of response.toolCalls) {
-                const args = safeParse(call.args);
-                logger.toolCall(call.name, args);
-                if (call.name === "finish" && args && typeof args === "object" && "summary" in args) {
-                    finishSummary = typeof args.summary === "string" ? args.summary : undefined;
-                }
-            }
             const callKeys = response.toolCalls.map((c) => toolCallKey(c.name, safeParse(c.args)));
             if (!hasFinish && callKeys.every((key) => executedCalls.has(key))) {
                 if (++stalledRounds >= 2) {
@@ -136,12 +129,24 @@ export async function runTurn(userInput, history) {
                     finished = true;
                     break;
                 }
-                response = (await response.resume(DUPLICATE_CALL_NOTICE));
+                const priorResults = callKeys
+                    .map((key) => executedCalls.get(key))
+                    .filter((v) => Boolean(v))
+                    .join("\n");
+                const notice = priorResults
+                    ? `${DUPLICATE_CALL_NOTICE}\nPrevious result:\n${priorResults}\nAnswer the user now in plain English using this result without calling any tool.`
+                    : DUPLICATE_CALL_NOTICE;
+                response = (await response.resume(notice));
                 continue;
             }
+            for (const call of response.toolCalls) {
+                const args = safeParse(call.args);
+                logger.toolCall(call.name, args);
+                if (call.name === "finish" && args && typeof args === "object" && "summary" in args) {
+                    finishSummary = typeof args.summary === "string" ? args.summary : undefined;
+                }
+            }
             stalledRounds = 0;
-            for (const key of callKeys)
-                executedCalls.add(key);
             let outputs;
             try {
                 outputs = await executeWithCodemodeHook(() => response.executeTools());
@@ -149,9 +154,14 @@ export async function runTurn(userInput, history) {
             catch (e) {
                 const err = e instanceof Error ? e : new Error(String(e));
                 logger.toolError("tool batch", err);
+                for (const key of callKeys)
+                    executedCalls.set(key, `Error: ${err.message}`);
                 response = (await response.resume(`Tool execution failed: ${err.message}. Re-emit with valid arguments or answer in plain English.`));
                 continue;
             }
+            const outputPreview = JSON.stringify(outputs ?? null).slice(0, 2000);
+            for (const key of callKeys)
+                executedCalls.set(key, outputPreview);
             for (const call of response.toolCalls) {
                 if (!MUTATING_TOOLS.has(call.name))
                     continue;
@@ -225,7 +235,8 @@ export async function runTurn(userInput, history) {
             try {
                 executedThisRound++;
                 const out = await executeWithCodemodeHook(() => registry.execute(call.name, args));
-                executedCalls.add(callKey);
+                const serializedOut = JSON.stringify(out).slice(0, 4000);
+                executedCalls.set(callKey, serializedOut.slice(0, 2000));
                 const outObj = out;
                 if (MUTATING_TOOLS.has(call.name) && outObj?.ok !== false) {
                     const targetPath = mutationPath(args);
@@ -235,7 +246,7 @@ export async function runTurn(userInput, history) {
                     if (targetPath)
                         changedFiles.add(targetPath);
                 }
-                results.push(`[${call.name} result]\n${JSON.stringify(out).slice(0, 4000)}`);
+                results.push(`[${call.name} result]\n${serializedOut}`);
             }
             catch (e) {
                 const err = e instanceof Error ? e : new Error(String(e));

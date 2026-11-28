@@ -88,7 +88,7 @@ export function createCodeAgent(model = MODEL_ID) {
     ? ` The default branch is "${defaultBranch}"${current && current !== defaultBranch ? ` and the current local branch is "${current}"` : ""}. Never guess branch names like "master"; omit sha/ref to use the default branch, or pass a commit SHA returned by an earlier call.`
     : " Never guess branch names; omit sha/ref to use the default branch.";
   const githubRule = githubContext
-    ? `\n   - This project's GitHub repository is ${githubContext.owner}/${githubContext.repo}. GitHub tools default owner and repo to it, so omit them unless the user names another repository.${branchRule}\n   - For the latest commit: call listCommits({ perPage: 1 }), then getCommit({ ref: <sha from that result> }) for changed files.`
+    ? `\n   - For local git history, status, or diffs (e.g. "last git commit", "git log", "git status"), use run_shell with \`git\` commands (e.g. \`git log -n 1\`). Use GitHub tools only for remote GitHub data (PRs, issues, remote commits, reviews).\n   - This project's GitHub repository is ${githubContext.owner}/${githubContext.repo}. GitHub tools default owner and repo to it, so omit them unless the user names another repository.${branchRule}\n   - For the latest remote GitHub commit: call listCommits({ perPage: 1 }), then getCommit({ ref: <sha from that result> }) for changed files.`
     : "";
 
   return llm.defineCall<{
