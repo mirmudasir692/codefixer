@@ -23,6 +23,7 @@ import { resetSession } from "./session.js";
 import { historyManager } from "./core/history.js";
 import { logger, usePromptInterface, promptInput, getVersion } from "./utils/index.js";
 import { Tui, setActiveTui, getActiveTui } from "./ui/tui.js";
+import { lspManager } from "./lsp/index.js";
 import type { ReplState, TuiStatus } from "./types/index.js";
 
 const MAX_HISTORY_CHARS = 8000;
@@ -394,7 +395,7 @@ async function startTuiRepl(): Promise<void> {
     exiting = true;
     tui.destroy();
     setActiveTui(null);
-    process.exit(0);
+    void lspManager.shutdownAll().finally(() => process.exit(0));
   };
   tui.onExit = exit;
   process.on("SIGINT", exit);
@@ -416,6 +417,7 @@ async function startTuiRepl(): Promise<void> {
     tui.destroy();
     setActiveTui(null);
     process.off("SIGINT", exit);
+    await lspManager.shutdownAll();
   }
 }
 
@@ -429,7 +431,7 @@ async function startPlainRepl(): Promise<void> {
   const onSigint = () => {
     logger.info("\nExiting.");
     rl.close();
-    process.exit(0);
+    void lspManager.shutdownAll().finally(() => process.exit(0));
   };
   process.on("SIGINT", onSigint);
 
@@ -474,6 +476,7 @@ async function startPlainRepl(): Promise<void> {
     process.off("SIGINT", onSigint);
     usePromptInterface(null);
     rl.close();
+    await lspManager.shutdownAll();
   }
 }
 

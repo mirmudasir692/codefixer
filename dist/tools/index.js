@@ -11,6 +11,7 @@ import { askUserTool, notifyUserTool } from "./interaction.js";
 import { envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool } from "./env.js";
 import { delegateTaskTool, scheduleTaskTool, editNotebookTool } from "./advanced.js";
 import { githubTools } from "./github.js";
+import { hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool, } from "./lsp.js";
 // Core File System
 registry.register("list_directory", listDirectoryTool);
 registry.register("read_file", readFileTool);
@@ -67,6 +68,10 @@ registry.register("edit_notebook", editNotebookTool);
 for (const [name, tool] of Object.entries(githubTools)) {
     registry.register(name, tool);
 }
+registry.register("hover_info", hoverInfoTool);
+registry.register("go_to_implementation", goToImplementationTool);
+registry.register("rename_symbol", renameSymbolTool);
+registry.register("format_file", formatFileTool);
 export const toolsByName = registry.getMap();
 export const allTools = registry.getAll();
-export { listDirectoryTool, readFileTool, writeFileTool, editFileTool, insertFileTool, replaceLinesTool, deleteFileTool, runShellTool, finishTool, grepTool, globTool, fileOutlineTool, fileInfoTool, moveFileTool, copyFileTool, applyPatchTool, multiEditTool, undoEditTool, readManyFilesTool, treeTool, diffFilesTool, semanticSearchTool, listDefinitionsTool, findReferencesTool, getDiagnosticsTool, todoWriteTool, todoReadTool, scratchpadTool, runShellBackgroundTool, killProcessTool, listProcessesTool, runTestsTool, webFetchTool, webSearchTool, httpRequestTool, askUserTool, notifyUserTool, envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool, delegateTaskTool, scheduleTaskTool, editNotebookTool, githubTools, };
+export { listDirectoryTool, readFileTool, writeFileTool, editFileTool, insertFileTool, replaceLinesTool, deleteFileTool, runShellTool, finishTool, grepTool, globTool, fileOutlineTool, fileInfoTool, moveFileTool, copyFileTool, applyPatchTool, multiEditTool, undoEditTool, readManyFilesTool, treeTool, diffFilesTool, semanticSearchTool, listDefinitionsTool, findReferencesTool, getDiagnosticsTool, todoWriteTool, todoReadTool, scratchpadTool, runShellBackgroundTool, killProcessTool, listProcessesTool, runTestsTool, webFetchTool, webSearchTool, httpRequestTool, askUserTool, notifyUserTool, envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool, delegateTaskTool, scheduleTaskTool, editNotebookTool, githubTools, hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool, };

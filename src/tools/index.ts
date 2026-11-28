@@ -42,6 +42,7 @@ import { askUserTool, notifyUserTool } from "./interaction.js";
 import { envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool } from "./env.js";
 import { delegateTaskTool, scheduleTaskTool, editNotebookTool } from "./advanced.js";
 import { githubTools } from "./github.js";
+import { hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool } from "./lsp.js";
 
 // Core File System
 registry.register("list_directory", listDirectoryTool);
@@ -107,6 +108,11 @@ for (const [name, tool] of Object.entries(githubTools)) {
   registry.register(name, tool);
 }
 
+registry.register("hover_info", hoverInfoTool);
+registry.register("go_to_implementation", goToImplementationTool);
+registry.register("rename_symbol", renameSymbolTool);
+registry.register("format_file", formatFileTool);
+
 export const toolsByName = registry.getMap();
 export const allTools: CallTools = registry.getAll();
 
@@ -157,4 +163,8 @@ export {
   scheduleTaskTool,
   editNotebookTool,
   githubTools,
+  hoverInfoTool,
+  goToImplementationTool,
+  renameSymbolTool,
+  formatFileTool,
 };

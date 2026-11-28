@@ -20,6 +20,8 @@ const MUTATING_TOOLS = new Set([
     "multi_edit",
     "undo_edit",
     "edit_notebook",
+    "rename_symbol",
+    "format_file",
 ]);
 export async function runTurn(userInput, history) {
     let workingHistory = history;

@@ -8,6 +8,7 @@ import { resetSession } from "./session.js";
 import { historyManager } from "./core/history.js";
 import { logger, usePromptInterface, promptInput, getVersion } from "./utils/index.js";
 import { Tui, setActiveTui, getActiveTui } from "./ui/tui.js";
+import { lspManager } from "./lsp/index.js";
 const MAX_HISTORY_CHARS = 8000;
 function newState() {
     return { history: "", messageIndex: 0, messages: [] };
@@ -337,7 +338,7 @@ async function startTuiRepl() {
         exiting = true;
         tui.destroy();
         setActiveTui(null);
-        process.exit(0);
+        void lspManager.shutdownAll().finally(() => process.exit(0));
     };
     tui.onExit = exit;
     process.on("SIGINT", exit);
@@ -360,6 +361,7 @@ async function startTuiRepl() {
         tui.destroy();
         setActiveTui(null);
         process.off("SIGINT", exit);
+        await lspManager.shutdownAll();
     }
 }
 async function startPlainRepl() {
@@ -371,7 +373,7 @@ async function startPlainRepl() {
     const onSigint = () => {
         logger.info("\nExiting.");
         rl.close();
-        process.exit(0);
+        void lspManager.shutdownAll().finally(() => process.exit(0));
     };
     process.on("SIGINT", onSigint);
     if (!MODEL_ID && !getActiveConfiguredModel()) {
@@ -413,6 +415,7 @@ async function startPlainRepl() {
         process.off("SIGINT", onSigint);
         usePromptInterface(null);
         rl.close();
+        await lspManager.shutdownAll();
     }
 }
 export async function startRepl() {
