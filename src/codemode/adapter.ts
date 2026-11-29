@@ -1,5 +1,6 @@
 import type { JsonSchemaExecutableToolDescriptors } from "@cloudflare/codemode/browser";
 import { registry } from "../core/registry.js";
+import type { ToolRegistryService } from "../types/index.js";
 import {
   extractToolDescription,
   extractToolInputSchema,
@@ -11,10 +12,11 @@ export const DIRECT_CONTROL_TOOLS = new Set(["finish", "ask_user", "notify_user"
 
 export function buildCodemodeToolDescriptors(
   exclude: Set<string> = DIRECT_CONTROL_TOOLS,
+  toolRegistry: ToolRegistryService = registry,
 ): JsonSchemaExecutableToolDescriptors {
   const descriptors: JsonSchemaExecutableToolDescriptors = {};
 
-  for (const [name, tool] of Object.entries(registry.getMap())) {
+  for (const [name, tool] of Object.entries(toolRegistry.getMap())) {
     if (exclude.has(name)) continue;
 
     const inputSchema = extractToolInputSchema(tool);
@@ -28,7 +30,7 @@ export function buildCodemodeToolDescriptors(
         const hook = getCodemodeHook();
         hook?.(name, args, "before");
         logger.toolCall(name, args);
-        const result = await registry.execute(name, args);
+        const result = await toolRegistry.execute(name, args);
         hook?.(name, args, "after", result);
         return result;
       },

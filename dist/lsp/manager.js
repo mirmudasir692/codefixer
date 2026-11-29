@@ -3,14 +3,18 @@ import path from "node:path";
 import { assertInsideProject, extractWorkspaceChanges, applyTextEdits, getServerConfigForFile, uriToFilePath, } from "../utils/index.js";
 import { LspClient } from "./client.js";
 export class LspManager {
+    rootDir;
     clients = new Map();
+    constructor(rootDir = process.cwd()) {
+        this.rootDir = rootDir;
+    }
     async getClientForFile(filePath) {
         const config = getServerConfigForFile(filePath);
         if (!config) {
             const ext = path.extname(filePath) || "(no extension)";
             throw new Error(`No language server configured for file extension "${ext}".`);
         }
-        const rootDir = process.cwd();
+        const rootDir = this.rootDir;
         const key = `${config.id}:${rootDir}`;
         let client = this.clients.get(key);
         if (!client) {
@@ -30,7 +34,7 @@ export class LspManager {
         const config = getServerConfigForFile(filePath);
         if (!config)
             return;
-        const key = `${config.id}:${process.cwd()}`;
+        const key = `${config.id}:${this.rootDir}`;
         const client = this.clients.get(key);
         if (client) {
             client.syncIfOpen(filePath, content);
@@ -45,8 +49,8 @@ export class LspManager {
             if (edits.length === 0)
                 continue;
             const absPath = uriToFilePath(uri);
-            const relPath = path.relative(process.cwd(), absPath) || absPath;
-            assertInsideProject(relPath);
+            const relPath = path.relative(this.rootDir, absPath) || absPath;
+            assertInsideProject(relPath, this.rootDir);
             if (!dryRun) {
                 const original = await readFile(absPath, "utf-8");
                 const updated = applyTextEdits(original, edits);

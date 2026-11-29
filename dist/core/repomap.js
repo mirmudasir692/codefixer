@@ -1,7 +1,25 @@
-import { glob, readFile, stat, writeFile, mkdir, rename } from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
-import { detectOutlineLanguage, extractSymbols, extractImports, } from "../utils/outline.js";
+import { glob, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import { parseJsonWithSchema } from "../utils/index.js";
+import { detectOutlineLanguage, extractImports, extractSymbols, } from "../utils/outline.js";
+const OutlineSymbolSchema = z.object({
+    kind: z.enum(["function", "class", "interface", "type", "variable", "enum", "heading"]),
+    name: z.string(),
+    line: z.number(),
+    signature: z.string(),
+});
+const RepoMapCacheEntrySchema = z.object({
+    mtimeMs: z.number(),
+    size: z.number(),
+    symbols: z.array(OutlineSymbolSchema),
+    imports: z.array(z.string()),
+});
+const RepoMapCacheSchema = z.object({
+    version: z.number(),
+    files: z.record(z.string(), RepoMapCacheEntrySchema),
+});
 const CACHE_VERSION = 1;
 const MAX_FILES = 2000;
 const MAX_FILE_BYTES = 200 * 1024;
@@ -117,10 +135,10 @@ export class RepoMapper {
             return this.cache;
         try {
             const raw = await readFile(this.cachePath, "utf-8");
-            const parsed = JSON.parse(raw);
-            if (parsed && parsed.version === CACHE_VERSION && parsed.files) {
+            const parsed = parseJsonWithSchema(raw, RepoMapCacheSchema);
+            if (parsed && parsed.version === CACHE_VERSION) {
                 this.cache = parsed;
-                return this.cache;
+                return parsed;
             }
         }
         catch { }

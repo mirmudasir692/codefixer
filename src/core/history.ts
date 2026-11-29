@@ -1,14 +1,33 @@
-import { readFile, writeFile, unlink, mkdir, stat } from "node:fs/promises";
-import path from "node:path";
-import crypto from "node:crypto";
 import { exec } from "node:child_process";
+import crypto from "node:crypto";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
-import type { Checkpoint, FileSnapshot, RevertResult } from "../types/index.js";
-import { assertInsideProject } from "../utils/index.js";
+import { z } from "zod";
+import type { Checkpoint, FileSnapshot, HistoryService, RevertResult } from "../types/index.js";
+import { assertInsideProject, parseJsonWithSchema } from "../utils/index.js";
 
 const execAsync = promisify(exec);
 
-export class HistoryManager {
+const FileSnapshotSchema = z.object({
+  path: z.string(),
+  state: z.enum(["modified", "created", "deleted"]),
+  backupBlobPath: z.string().nullable(),
+  timestamp: z.string(),
+});
+
+const CheckpointSchema = z.object({
+  id: z.string(),
+  timestamp: z.string(),
+  description: z.string(),
+  messageId: z.number().optional(),
+  messageText: z.string().optional(),
+  files: z.array(FileSnapshotSchema),
+});
+
+const CheckpointsSchema = z.array(CheckpointSchema);
+
+export class HistoryManager implements HistoryService {
   private rootDir: string;
   private baseDir: string;
   private blobsDir: string;
@@ -24,7 +43,7 @@ export class HistoryManager {
     this.manifestPath = path.join(this.baseDir, "checkpoints.json");
   }
 
-  async init(): Promise<void> {
+  public async init(): Promise<void> {
     if (this.initialized) return;
     await mkdir(this.blobsDir, { recursive: true });
     try {
@@ -35,11 +54,11 @@ export class HistoryManager {
     this.initialized = true;
   }
 
-  async getCheckpoints(): Promise<Checkpoint[]> {
+  public async getCheckpoints(): Promise<Checkpoint[]> {
     await this.init();
     try {
       const raw = await readFile(this.manifestPath, "utf-8");
-      return JSON.parse(raw) as Checkpoint[];
+      return parseJsonWithSchema(raw, CheckpointsSchema) ?? [];
     } catch {
       return [];
     }
@@ -50,12 +69,12 @@ export class HistoryManager {
     await writeFile(this.manifestPath, JSON.stringify(checkpoints, null, 2), "utf-8");
   }
 
-  beginMessage(messageId: number, messageText?: string): void {
+  public beginMessage(messageId: number, messageText?: string): void {
     this.currentMessageId = messageId;
     this.currentMessageText = messageText?.trim() || null;
   }
 
-  async snapshot(filePath: string, description: string): Promise<string> {
+  public async snapshot(filePath: string, description: string): Promise<string> {
     await this.init();
     const resolved = assertInsideProject(filePath, this.rootDir);
     const relPath = path.relative(this.rootDir, resolved);
@@ -102,7 +121,7 @@ export class HistoryManager {
     return checkpointId;
   }
 
-  async revertLast(): Promise<RevertResult> {
+  public async revertLast(): Promise<RevertResult> {
     const checkpoints = await this.getCheckpoints();
     if (checkpoints.length === 0) {
       return { ok: false, filesReverted: [], error: "No checkpoints available to revert." };
@@ -120,7 +139,7 @@ export class HistoryManager {
     return { ok: true, checkpointId: last.id, filesReverted };
   }
 
-  async revertToCheckpoint(checkpointId: string): Promise<RevertResult> {
+  public async revertToCheckpoint(checkpointId: string): Promise<RevertResult> {
     const checkpoints = await this.getCheckpoints();
     const targetIdx = checkpoints.findIndex(
       (c) => c.id === checkpointId || c.id.startsWith(checkpointId),
@@ -145,7 +164,7 @@ export class HistoryManager {
     return { ok: true, checkpointId, filesReverted: Array.from(filesRevertedSet) };
   }
 
-  async revertToMessage(messageId: number): Promise<RevertResult> {
+  public async revertToMessage(messageId: number): Promise<RevertResult> {
     const checkpoints = await this.getCheckpoints();
     const targetIdx = checkpoints.findIndex(
       (c) => c.messageId !== undefined && c.messageId >= messageId,
@@ -179,7 +198,7 @@ export class HistoryManager {
     };
   }
 
-  async revertFile(filePath: string): Promise<RevertResult> {
+  public async revertFile(filePath: string): Promise<RevertResult> {
     const resolved = assertInsideProject(filePath, this.rootDir);
     const relPath = path.relative(this.rootDir, resolved);
     const checkpoints = await this.getCheckpoints();
@@ -210,12 +229,12 @@ export class HistoryManager {
     }
   }
 
-  async listCheckpoints(limit = 10): Promise<Checkpoint[]> {
+  public async listCheckpoints(limit = 10): Promise<Checkpoint[]> {
     const checkpoints = await this.getCheckpoints();
     return checkpoints.slice(-limit).reverse();
   }
 
-  async isGitRepo(): Promise<boolean> {
+  public async isGitRepo(): Promise<boolean> {
     try {
       const { stdout } = await execAsync("git rev-parse --is-inside-work-tree", {
         cwd: this.rootDir,
@@ -226,7 +245,7 @@ export class HistoryManager {
     }
   }
 
-  async gitCommitCheckpoint(message: string): Promise<string | null> {
+  public async gitCommitCheckpoint(message: string): Promise<string | null> {
     if (!(await this.isGitRepo())) return null;
     try {
       await execAsync("git add -A", { cwd: this.rootDir });

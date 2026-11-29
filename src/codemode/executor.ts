@@ -13,7 +13,7 @@ export class LocalVmExecutor implements Executor {
     this.maxLogs = options.maxLogs ?? 200;
   }
 
-  async execute(
+  public async execute(
     code: string,
     providersOrFns: ResolvedProvider[] | Record<string, (...args: unknown[]) => Promise<unknown>>,
   ): Promise<ExecuteResult> {

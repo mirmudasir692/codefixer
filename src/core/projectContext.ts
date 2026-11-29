@@ -1,5 +1,6 @@
-import { memoryStore, type MemoryStore } from "./memory.js";
-import { repoMapper, type RepoMapper } from "./repomap.js";
+import type { MemoryService, RepoMapperService } from "../types/index.js";
+import { memoryStore } from "./memory.js";
+import { repoMapper } from "./repomap.js";
 
 export type ContextMode = "off" | "memory" | "full";
 
@@ -34,8 +35,8 @@ export function getContextTokenBudget(modelName?: string | null): number {
 
 export async function buildProjectContext(options?: {
   modelName?: string | null;
-  memory?: MemoryStore;
-  mapper?: RepoMapper;
+  memory?: MemoryService;
+  mapper?: RepoMapperService;
   force?: boolean;
 }): Promise<string> {
   const mode = getContextMode();

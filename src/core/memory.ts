@@ -1,14 +1,9 @@
-import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { MemoryCategory, MemoryEntry, MemoryService } from "../types/index.js";
 
-export type MemoryCategory = "conventions" | "commands" | "preferences" | "facts";
-
-export type MemoryEntry = {
-  id: string;
-  category: MemoryCategory;
-  text: string;
-};
+export type { MemoryCategory, MemoryEntry };
 
 const CATEGORIES: MemoryCategory[] = ["conventions", "commands", "preferences", "facts"];
 
@@ -59,7 +54,7 @@ function validateEntryText(text: string): string {
   return cleaned;
 }
 
-export class MemoryStore {
+export class MemoryStore implements MemoryService {
   private rootDir: string;
   private filePath: string;
 
@@ -68,7 +63,7 @@ export class MemoryStore {
     this.filePath = path.join(this.rootDir, ".codefixer", "memory.md");
   }
 
-  getFilePath(): string {
+  public getFilePath(): string {
     return this.filePath;
   }
 
@@ -171,13 +166,13 @@ export class MemoryStore {
     await rename(tmpPath, this.filePath);
   }
 
-  async list(category?: MemoryCategory): Promise<MemoryEntry[]> {
+  public async list(category?: MemoryCategory): Promise<MemoryEntry[]> {
     const raw = await this.readRaw();
     const { entries } = this.parse(raw);
     return category ? entries.filter((e) => e.category === category) : entries;
   }
 
-  async add(category: MemoryCategory, text: string): Promise<string> {
+  public async add(category: MemoryCategory, text: string): Promise<string> {
     const cleaned = validateEntryText(text);
     const raw = await this.readRaw();
     const parsed = this.parse(raw);
@@ -196,7 +191,7 @@ export class MemoryStore {
     return id;
   }
 
-  async update(id: string, text: string): Promise<boolean> {
+  public async update(id: string, text: string): Promise<boolean> {
     const cleaned = validateEntryText(text);
     const raw = await this.readRaw();
     const parsed = this.parse(raw);
@@ -216,7 +211,7 @@ export class MemoryStore {
     return true;
   }
 
-  async remove(id: string): Promise<boolean> {
+  public async remove(id: string): Promise<boolean> {
     const raw = await this.readRaw();
     const parsed = this.parse(raw);
     const before = parsed.entries.length;
@@ -227,7 +222,7 @@ export class MemoryStore {
     return true;
   }
 
-  async clear(): Promise<void> {
+  public async clear(): Promise<void> {
     const content = this.serialize(
       [],
       { conventions: [], commands: [], preferences: [], facts: [] },
@@ -236,7 +231,7 @@ export class MemoryStore {
     await this.writeSerialized(content);
   }
 
-  async search(query: string): Promise<MemoryEntry[]> {
+  public async search(query: string): Promise<MemoryEntry[]> {
     const terms = query
       .toLowerCase()
       .split(/\s+/)
@@ -249,7 +244,7 @@ export class MemoryStore {
     });
   }
 
-  async render(maxChars: number): Promise<string> {
+  public async render(maxChars: number): Promise<string> {
     if (maxChars <= 0) return "";
     const entries = await this.list();
     if (entries.length === 0) return "";

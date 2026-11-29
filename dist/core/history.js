@@ -1,10 +1,26 @@
-import { readFile, writeFile, unlink, mkdir, stat } from "node:fs/promises";
-import path from "node:path";
-import crypto from "node:crypto";
 import { exec } from "node:child_process";
+import crypto from "node:crypto";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
-import { assertInsideProject } from "../utils/index.js";
+import { z } from "zod";
+import { assertInsideProject, parseJsonWithSchema } from "../utils/index.js";
 const execAsync = promisify(exec);
+const FileSnapshotSchema = z.object({
+    path: z.string(),
+    state: z.enum(["modified", "created", "deleted"]),
+    backupBlobPath: z.string().nullable(),
+    timestamp: z.string(),
+});
+const CheckpointSchema = z.object({
+    id: z.string(),
+    timestamp: z.string(),
+    description: z.string(),
+    messageId: z.number().optional(),
+    messageText: z.string().optional(),
+    files: z.array(FileSnapshotSchema),
+});
+const CheckpointsSchema = z.array(CheckpointSchema);
 export class HistoryManager {
     rootDir;
     baseDir;
@@ -35,7 +51,7 @@ export class HistoryManager {
         await this.init();
         try {
             const raw = await readFile(this.manifestPath, "utf-8");
-            return JSON.parse(raw);
+            return parseJsonWithSchema(raw, CheckpointsSchema) ?? [];
         }
         catch {
             return [];

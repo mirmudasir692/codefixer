@@ -1,9 +1,9 @@
 import { registry } from "../core/registry.js";
 import { extractToolDescription, extractToolInputSchema, getCodemodeHook, logger, } from "../utils/index.js";
 export const DIRECT_CONTROL_TOOLS = new Set(["finish", "ask_user", "notify_user"]);
-export function buildCodemodeToolDescriptors(exclude = DIRECT_CONTROL_TOOLS) {
+export function buildCodemodeToolDescriptors(exclude = DIRECT_CONTROL_TOOLS, toolRegistry = registry) {
     const descriptors = {};
-    for (const [name, tool] of Object.entries(registry.getMap())) {
+    for (const [name, tool] of Object.entries(toolRegistry.getMap())) {
         if (exclude.has(name))
             continue;
         const inputSchema = extractToolInputSchema(tool);
@@ -17,7 +17,7 @@ export function buildCodemodeToolDescriptors(exclude = DIRECT_CONTROL_TOOLS) {
                 const hook = getCodemodeHook();
                 hook?.(name, args, "before");
                 logger.toolCall(name, args);
-                const result = await registry.execute(name, args);
+                const result = await toolRegistry.execute(name, args);
                 hook?.(name, args, "after", result);
                 return result;
             },

@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import { assertInsideProject, errorMessage } from "../utils/index.js";
+import { assertInsideProject, errorMessage, parseJsonWithSchema } from "../utils/index.js";
 import { executeGlob, executeGrep } from "./search.js";
 const execAsync = promisify(exec);
 export const semanticSearchTool = llm.defineTool({
@@ -337,6 +337,13 @@ export const todoWriteTool = llm.defineTool({
         }
     },
 });
+const TodoItemSchema = z.object({
+    id: z.string(),
+    task: z.string(),
+    status: z.enum(["pending", "in_progress", "completed"]),
+    priority: z.enum(["low", "medium", "high"]).nullable().optional(),
+});
+const TodoItemsSchema = z.array(TodoItemSchema);
 export const todoReadTool = llm.defineTool({
     name: "todo_read",
     description: "Read the current structured TODO list for the session.",
@@ -344,8 +351,16 @@ export const todoReadTool = llm.defineTool({
     tool: async () => {
         try {
             const raw = await readFile(TODO_FILE, "utf-8");
-            const todos = JSON.parse(raw);
-            const normalized = todos.map((t) => ({
+            const parsed = parseJsonWithSchema(raw, TodoItemsSchema);
+            if (!parsed) {
+                return {
+                    ok: true,
+                    todos: [],
+                    count: 0,
+                    error: null,
+                };
+            }
+            const normalized = parsed.map((t) => ({
                 id: t.id,
                 task: t.task,
                 status: t.status,

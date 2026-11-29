@@ -1,6 +1,12 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { AppliedFileEdit, AppliedWorkspaceEdit, LspWorkspaceEdit } from "../types/index.js";
+import type {
+  AppliedFileEdit,
+  AppliedWorkspaceEdit,
+  LspClientService,
+  LspManagerService,
+  LspWorkspaceEdit,
+} from "../types/index.js";
 import {
   assertInsideProject,
   extractWorkspaceChanges,
@@ -10,17 +16,19 @@ import {
 } from "../utils/index.js";
 import { LspClient } from "./client.js";
 
-export class LspManager {
-  private clients = new Map<string, LspClient>();
+export class LspManager implements LspManagerService {
+  private clients = new Map<string, LspClientService>();
 
-  async getClientForFile(filePath: string): Promise<LspClient> {
+  constructor(private readonly rootDir: string = process.cwd()) {}
+
+  public async getClientForFile(filePath: string): Promise<LspClientService> {
     const config = getServerConfigForFile(filePath);
     if (!config) {
       const ext = path.extname(filePath) || "(no extension)";
       throw new Error(`No language server configured for file extension "${ext}".`);
     }
 
-    const rootDir = process.cwd();
+    const rootDir = this.rootDir;
     const key = `${config.id}:${rootDir}`;
     let client = this.clients.get(key);
 
@@ -32,23 +40,23 @@ export class LspManager {
     try {
       await client.start();
       return client;
-    } catch (err) {
+    } catch (err: unknown) {
       this.clients.delete(key);
       throw err;
     }
   }
 
-  syncFileIfOpen(filePath: string, content: string): void {
+  public syncFileIfOpen(filePath: string, content: string): void {
     const config = getServerConfigForFile(filePath);
     if (!config) return;
-    const key = `${config.id}:${process.cwd()}`;
+    const key = `${config.id}:${this.rootDir}`;
     const client = this.clients.get(key);
     if (client) {
       client.syncIfOpen(filePath, content);
     }
   }
 
-  async applyWorkspaceEdit(
+  public async applyWorkspaceEdit(
     workspaceEdit: LspWorkspaceEdit,
     dryRun = false,
   ): Promise<AppliedWorkspaceEdit> {
@@ -60,8 +68,8 @@ export class LspManager {
     for (const [uri, edits] of byUri) {
       if (edits.length === 0) continue;
       const absPath = uriToFilePath(uri);
-      const relPath = path.relative(process.cwd(), absPath) || absPath;
-      assertInsideProject(relPath);
+      const relPath = path.relative(this.rootDir, absPath) || absPath;
+      assertInsideProject(relPath, this.rootDir);
 
       if (!dryRun) {
         const original = await readFile(absPath, "utf-8");
@@ -85,7 +93,7 @@ export class LspManager {
     };
   }
 
-  async shutdownAll(): Promise<void> {
+  public async shutdownAll(): Promise<void> {
     const active = Array.from(this.clients.values());
     this.clients.clear();
     await Promise.allSettled(active.map((c) => c.shutdown()));

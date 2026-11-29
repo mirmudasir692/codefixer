@@ -1,4 +1,4 @@
-import { ConfiguredModel } from "./agent.js";
+import type { ConfiguredModel } from "./agent.js";
 
 export interface ModelsConfigFile {
   activeModel?: string;

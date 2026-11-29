@@ -68,7 +68,7 @@ export class Tui {
   private hideSuggestions = false;
   private selectedSuggestionIndex = 0;
 
-  getMatchingCommands(): SlashCommand[] {
+  public getMatchingCommands(): SlashCommand[] {
     if (!this.input.startsWith("/") || this.hideSuggestions) return [];
     const spaceIndex = this.input.indexOf(" ");
     if (spaceIndex !== -1 && this.cursor > spaceIndex) return [];
@@ -82,7 +82,7 @@ export class Tui {
     );
   }
 
-  getActiveMention(): { start: number; query: string } | null {
+  public getActiveMention(): { start: number; query: string } | null {
     if (this.hideSuggestions) return null;
     const textBefore = this.input.slice(0, this.cursor);
     const atIndex = textBefore.lastIndexOf("@");
@@ -98,7 +98,7 @@ export class Tui {
     return { start: atIndex, query };
   }
 
-  getMatchingFiles(): FileSuggestion[] {
+  public getMatchingFiles(): FileSuggestion[] {
     const mention = this.getActiveMention();
     if (!mention) return [];
     const files = getProjectFiles();
@@ -115,7 +115,7 @@ export class Tui {
     );
   }
 
-  getActiveSuggestions(): {
+  public getActiveSuggestions(): {
     type: "command" | "file";
     title: string;
     items: { label: string; detail: string; value: string; isDir?: boolean }[];
@@ -155,13 +155,13 @@ export class Tui {
     return null;
   }
 
-  onExit: (() => void) | null = null;
+  public onExit: (() => void) | null = null;
 
-  get isActive(): boolean {
+  public get isActive(): boolean {
     return this.active;
   }
 
-  start(status: Partial<TuiStatus> = {}, version = ""): void {
+  public start(status: Partial<TuiStatus> = {}, version = ""): void {
     if (this.active) return;
     this.active = true;
     this.status = { ...this.status, ...status };
@@ -177,7 +177,7 @@ export class Tui {
     this.render();
   }
 
-  destroy(): void {
+  public destroy(): void {
     if (!this.active) return;
     this.active = false;
     if (this.spinnerTimer) clearInterval(this.spinnerTimer);
@@ -193,7 +193,7 @@ export class Tui {
     this.pendingConfirm = null;
   }
 
-  print(text: string): void {
+  public print(text: string): void {
     if (!this.active) return;
     const cols = Math.max(48, process.stdout.columns || 100);
     const sidebarW = cols >= 96 ? 26 : 0;
@@ -230,23 +230,23 @@ export class Tui {
     return paint(raw, colors.text);
   }
 
-  clear(): void {
+  public clear(): void {
     this.transcript = [];
     this.scrollOffset = 0;
     this.scheduleRender();
   }
 
-  setStatus(patch: Partial<TuiStatus>): void {
+  public setStatus(patch: Partial<TuiStatus>): void {
     this.status = { ...this.status, ...patch };
     this.scheduleRender();
   }
 
-  setSessions(sessions: string[]): void {
+  public setSessions(sessions: string[]): void {
     this.sessions = sessions;
     this.scheduleRender();
   }
 
-  setBusy(busy: boolean): void {
+  public setBusy(busy: boolean): void {
     this.busy = busy;
     if (busy && !this.spinnerTimer) {
       this.spinnerTimer = setInterval(() => {
@@ -260,7 +260,7 @@ export class Tui {
     }
   }
 
-  prompt(placeholder = "Ask Codefixer anything…"): Promise<string> {
+  public prompt(placeholder = "Ask Codefixer anything…"): Promise<string> {
     this.placeholder = placeholder;
     this.input = "";
     this.cursor = 0;
@@ -275,7 +275,7 @@ export class Tui {
     });
   }
 
-  confirm(question: string, destructive = false): Promise<boolean> {
+  public confirm(question: string, destructive = false): Promise<boolean> {
     this.print(question);
     this.confirmText = destructive
       ? 'Type "yes-really" to confirm, anything else to abort'

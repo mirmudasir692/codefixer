@@ -8,6 +8,7 @@ import type {
   CodemodeBundle,
   CreateCodemodeBundleOptions,
   MirascopeTool,
+  ToolRegistryService,
 } from "../types/index.js";
 import { buildCodemodeDescription, extractToolError } from "../utils/index.js";
 
@@ -16,9 +17,12 @@ const FAILURE_HINT =
 import { buildCodemodeToolDescriptors, DIRECT_CONTROL_TOOLS } from "./adapter.js";
 import { LocalVmExecutor } from "./executor.js";
 
-export function createCodemodeTools(options: CreateCodemodeBundleOptions = {}): CodemodeBundle {
+export function createCodemodeTools(
+  options: CreateCodemodeBundleOptions = {},
+  toolRegistry: ToolRegistryService = registry,
+): CodemodeBundle {
   const executor = new LocalVmExecutor({ timeoutMs: options.timeoutMs });
-  const descriptors = buildCodemodeToolDescriptors();
+  const descriptors = buildCodemodeToolDescriptors(DIRECT_CONTROL_TOOLS, toolRegistry);
   const description = buildCodemodeDescription(descriptors);
   const browserCodeTool = createBrowserCodeTool({
     tools: descriptors,
@@ -57,7 +61,7 @@ export function createCodemodeTools(options: CreateCodemodeBundleOptions = {}): 
 
   const controlTools: MirascopeTool[] = [];
   for (const name of DIRECT_CONTROL_TOOLS) {
-    const tool = registry.get(name);
+    const tool = toolRegistry.get(name);
     if (tool) {
       controlTools.push(tool as MirascopeTool);
     }

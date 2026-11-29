@@ -1,8 +1,23 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import path from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { ModelsConfigFile } from "../types/models.js";
-import { ConfiguredModel } from "../types/agent.js";
+import path from "node:path";
+import { z } from "zod";
+import type { ConfiguredModel } from "../types/agent.js";
+import type { ModelsConfigFile } from "../types/models.js";
+import { parseJsonWithSchema } from "../utils/index.js";
+
+const ConfiguredModelSchema = z.object({
+  name: z.string(),
+  url: z.string(),
+  apiKey: z.string().optional(),
+});
+
+const ModelsConfigArraySchema = z.array(ConfiguredModelSchema);
+
+const ModelsConfigFileSchema = z.object({
+  activeModel: z.string().optional(),
+  models: ModelsConfigArraySchema,
+});
 
 export function getModelsFilePath(): string {
   if (process.env.CODEFIXER_MODELS_PATH) {
@@ -15,17 +30,11 @@ export async function readConfigFile(): Promise<ModelsConfigFile> {
   const filePath = getModelsFilePath();
   try {
     const raw = await readFile(filePath, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      return { models: parsed };
+    const arrayResult = parseJsonWithSchema(raw, ModelsConfigArraySchema);
+    if (arrayResult) {
+      return { models: arrayResult };
     }
-    if (parsed && typeof parsed === "object") {
-      return {
-        activeModel: typeof parsed.activeModel === "string" ? parsed.activeModel : undefined,
-        models: Array.isArray(parsed.models) ? parsed.models : [],
-      };
-    }
-    return { models: [] };
+    return parseJsonWithSchema(raw, ModelsConfigFileSchema) ?? { models: [] };
   } catch {
     return { models: [] };
   }

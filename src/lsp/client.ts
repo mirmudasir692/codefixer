@@ -6,6 +6,7 @@ import {
   LSP_SHUTDOWN_TIMEOUT_MS,
 } from "../constants/index.js";
 import type {
+  LspClientService,
   LspJsonRpcNotification,
   LspJsonRpcRequest,
   LspJsonRpcResponse,
@@ -20,7 +21,7 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
-export class LspClient {
+export class LspClient implements LspClientService {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private buffer: Buffer = Buffer.alloc(0);
@@ -35,21 +36,28 @@ export class LspClient {
     private readonly rootDir: string,
   ) {}
 
-  get capabilities(): LspServerCapabilities {
+  public get capabilities(): LspServerCapabilities {
     return this.serverCapabilities;
   }
 
-  get isAlive(): boolean {
+  public get isAlive(): boolean {
     return !this.closed && this.proc !== null && this.proc.exitCode === null;
   }
 
-  async start(): Promise<void> {
-    if (this.initPromise) return this.initPromise;
-    this.initPromise = this.initialize().catch((err) => {
+  public async start(): Promise<void> {
+    if (!this.initPromise) {
+      this.initPromise = this.runInitialize();
+    }
+    return this.initPromise;
+  }
+
+  private async runInitialize(): Promise<void> {
+    try {
+      await this.initialize();
+    } catch (err: unknown) {
       this.initPromise = null;
       throw err;
-    });
-    return this.initPromise;
+    }
   }
 
   private async initialize(): Promise<void> {
@@ -158,7 +166,11 @@ export class LspClient {
     this.proc.stdin.write(encodeLspMessage(payload));
   }
 
-  request(method: string, params: unknown, timeoutMs = LSP_REQUEST_TIMEOUT_MS): Promise<unknown> {
+  public request(
+    method: string,
+    params: unknown,
+    timeoutMs = LSP_REQUEST_TIMEOUT_MS,
+  ): Promise<unknown> {
     const id = this.nextId++;
     const payload: LspJsonRpcRequest = { jsonrpc: "2.0", id, method, params };
 
@@ -171,7 +183,7 @@ export class LspClient {
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.sendRaw(payload);
-      } catch (err) {
+      } catch (err: unknown) {
         clearTimeout(timer);
         this.pending.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
@@ -179,12 +191,12 @@ export class LspClient {
     });
   }
 
-  notify(method: string, params: unknown): void {
+  public notify(method: string, params: unknown): void {
     const payload: LspJsonRpcNotification = { jsonrpc: "2.0", method, params };
     this.sendRaw(payload);
   }
 
-  async ensureDocumentOpen(filePath: string): Promise<string> {
+  public async ensureDocumentOpen(filePath: string): Promise<string> {
     await this.start();
     const uri = filePathToUri(filePath);
     const content = await readFile(filePath, "utf-8");
@@ -213,7 +225,7 @@ export class LspClient {
     return uri;
   }
 
-  syncIfOpen(filePath: string, content: string): void {
+  public syncIfOpen(filePath: string, content: string): void {
     if (!this.isAlive) return;
     const uri = filePathToUri(filePath);
     const existing = this.openDocs.get(uri);
@@ -226,7 +238,7 @@ export class LspClient {
     });
   }
 
-  async shutdown(): Promise<void> {
+  public async shutdown(): Promise<void> {
     if (!this.proc || this.closed) return;
     this.closed = true;
     const proc = this.proc;

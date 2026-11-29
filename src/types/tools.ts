@@ -25,3 +25,12 @@ export type RegisteredTool =
   | ToolPlugin
   | ((...args: unknown[]) => unknown)
   | { execute: (payload: ToolCallPayload) => Promise<unknown>; name?: string };
+
+export interface ToolRegistryService {
+  register(name: string, tool: RegisteredTool): void;
+  get(name: string): RegisteredTool | undefined;
+  getNames(): string[];
+  getAll<T extends RegisteredTool = MirascopeTool>(): T[];
+  getMap(): Record<string, RegisteredTool>;
+  execute(nameOrTool: string | RegisteredTool, args: unknown): Promise<unknown>;
+}

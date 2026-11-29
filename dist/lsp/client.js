@@ -24,13 +24,19 @@ export class LspClient {
         return !this.closed && this.proc !== null && this.proc.exitCode === null;
     }
     async start() {
-        if (this.initPromise)
-            return this.initPromise;
-        this.initPromise = this.initialize().catch((err) => {
+        if (!this.initPromise) {
+            this.initPromise = this.runInitialize();
+        }
+        return this.initPromise;
+    }
+    async runInitialize() {
+        try {
+            await this.initialize();
+        }
+        catch (err) {
             this.initPromise = null;
             throw err;
-        });
-        return this.initPromise;
+        }
     }
     async initialize() {
         this.closed = false;

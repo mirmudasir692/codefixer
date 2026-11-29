@@ -1,7 +1,7 @@
 import { llm } from "mirascope";
 import { z } from "zod";
 import { readFile, writeFile } from "node:fs/promises";
-import { assertInsideProject, errorMessage } from "../utils/index.js";
+import { assertInsideProject, errorMessage, parseJsonWithSchema } from "../utils/index.js";
 import { historyManager } from "../core/history.js";
 import { markWritten } from "../core/session.js";
 
@@ -45,20 +45,26 @@ export const scheduleTaskTool = llm.defineTool({
   },
 });
 
-interface JupyterCell {
-  cell_type: "code" | "markdown" | "raw";
-  metadata: Record<string, unknown>;
-  source: string[];
-  execution_count?: number | null;
-  outputs?: unknown[];
-}
+const JupyterCellSchema = z
+  .object({
+    cell_type: z.enum(["code", "markdown", "raw"]),
+    metadata: z.record(z.string(), z.unknown()).default({}),
+    source: z.union([z.array(z.string()), z.string()]),
+    execution_count: z.number().nullable().optional(),
+    outputs: z.array(z.unknown()).optional(),
+  })
+  .passthrough();
 
-interface JupyterNotebook {
-  cells: JupyterCell[];
-  metadata: Record<string, unknown>;
-  nbformat: number;
-  nbformat_minor: number;
-}
+type JupyterCell = z.infer<typeof JupyterCellSchema>;
+
+const JupyterNotebookSchema = z
+  .object({
+    cells: z.array(JupyterCellSchema),
+    metadata: z.record(z.string(), z.unknown()).default({}),
+    nbformat: z.number(),
+    nbformat_minor: z.number(),
+  })
+  .passthrough();
 
 export const editNotebookTool = llm.defineTool({
   name: "edit_notebook",
@@ -76,16 +82,16 @@ export const editNotebookTool = llm.defineTool({
     try {
       const resolved = assertInsideProject(filePath);
       const raw = await readFile(resolved, "utf-8");
-      const notebook = JSON.parse(raw) as JupyterNotebook;
+      const notebook = parseJsonWithSchema(raw, JupyterNotebookSchema);
 
-      if (!Array.isArray(notebook.cells)) {
+      if (!notebook) {
         return {
           ok: false,
           path: filePath,
           action,
           totalCells: 0,
           cells: null,
-          error: "Invalid Jupyter notebook format: missing cells array.",
+          error: "Invalid Jupyter notebook format: missing or invalid cells array.",
         };
       }
 

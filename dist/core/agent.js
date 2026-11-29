@@ -17,6 +17,12 @@ export function getActiveConfiguredModelName() {
 export function setActiveConfiguredModel(model) {
     activeConfiguredModel = model;
 }
+async function persistActiveModelName(name) {
+    try {
+        await setActiveModelName(name);
+    }
+    catch { }
+}
 export function activateConfiguredModel(model) {
     const provider = new llm.OpenAIProvider({
         baseURL: model.url,
@@ -30,7 +36,7 @@ export function activateConfiguredModel(model) {
     MODEL_ID = formatted;
     activeConfiguredModel = model;
     codeAgent = createCodeAgent(formatted);
-    setActiveModelName(model.name).catch(() => { });
+    void persistActiveModelName(model.name);
     const tui = getActiveTui();
     if (tui?.isActive) {
         tui.setStatus({
@@ -55,12 +61,12 @@ export async function initActiveModel() {
     }
     catch { }
 }
-export function createCodeAgent(model = MODEL_ID) {
+export function createCodeAgent(model = MODEL_ID, toolRegistry = registry) {
     if (!model) {
         throw new Error("No model configured. Please run /configure-model or set CODEFIXER_MODEL.");
     }
-    const { codemodeTool, tools: codemodeTools } = createCodemodeTools();
-    registry.register("codemode", codemodeTool);
+    const { codemodeTool, tools: codemodeTools } = createCodemodeTools({}, toolRegistry);
+    toolRegistry.register("codemode", codemodeTool);
     const githubContext = detectGithubRepoContext();
     const { current, defaultBranch } = detectGitBranches();
     const branchRule = defaultBranch

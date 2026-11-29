@@ -1,29 +1,34 @@
-import type { RegisteredTool, ToolCallPayload, MirascopeTool } from "../types/index.js";
+import type {
+  MirascopeTool,
+  RegisteredTool,
+  ToolCallPayload,
+  ToolRegistryService,
+} from "../types/index.js";
 
-export class ToolRegistry {
+export class ToolRegistry implements ToolRegistryService {
   private tools = new Map<string, RegisteredTool>();
 
-  register(name: string, tool: RegisteredTool): void {
+  public register(name: string, tool: RegisteredTool): void {
     this.tools.set(name, tool);
   }
 
-  get(name: string): RegisteredTool | undefined {
+  public get(name: string): RegisteredTool | undefined {
     return this.tools.get(name);
   }
 
-  getNames(): string[] {
+  public getNames(): string[] {
     return Array.from(this.tools.keys());
   }
 
-  getAll<T extends RegisteredTool = MirascopeTool>(): T[] {
+  public getAll<T extends RegisteredTool = MirascopeTool>(): T[] {
     return Array.from(this.tools.values()) as T[];
   }
 
-  getMap(): Record<string, RegisteredTool> {
+  public getMap(): Record<string, RegisteredTool> {
     return Object.fromEntries(this.tools.entries());
   }
 
-  async execute(nameOrTool: string | RegisteredTool, args: unknown): Promise<unknown> {
+  public async execute(nameOrTool: string | RegisteredTool, args: unknown): Promise<unknown> {
     const tool = typeof nameOrTool === "string" ? this.get(nameOrTool) : nameOrTool;
     if (!tool) {
       throw new Error(`Tool not found: ${String(nameOrTool)}`);

@@ -111,3 +111,24 @@ export type LspToolLocation = {
   character: number;
   preview: string;
 };
+
+export interface LspClientService {
+  readonly capabilities: LspServerCapabilities;
+  readonly isAlive: boolean;
+  start(): Promise<void>;
+  request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
+  notify(method: string, params: unknown): void;
+  ensureDocumentOpen(filePath: string): Promise<string>;
+  syncIfOpen(filePath: string, content: string): void;
+  shutdown(): Promise<void>;
+}
+
+export interface LspManagerService {
+  getClientForFile(filePath: string): Promise<LspClientService>;
+  syncFileIfOpen(filePath: string, content: string): void;
+  applyWorkspaceEdit(
+    workspaceEdit: LspWorkspaceEdit,
+    dryRun?: boolean,
+  ): Promise<AppliedWorkspaceEdit>;
+  shutdownAll(): Promise<void>;
+}

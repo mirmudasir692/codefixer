@@ -2,7 +2,7 @@ import { llm } from "mirascope";
 import { createCodemodeTools } from "../codemode/index.js";
 import { detectGithubRepoContext } from "../tools/github.js";
 import { registry } from "./registry.js";
-import type { ConfiguredModel } from "../types/index.js";
+import type { ConfiguredModel, ToolRegistryService } from "../types/index.js";
 import {
   getProviderLabel,
   getActiveModelName,
@@ -29,6 +29,12 @@ export function setActiveConfiguredModel(model: ConfiguredModel | null): void {
   activeConfiguredModel = model;
 }
 
+async function persistActiveModelName(name: string): Promise<void> {
+  try {
+    await setActiveModelName(name);
+  } catch {}
+}
+
 export function activateConfiguredModel(model: ConfiguredModel): string {
   const provider = new llm.OpenAIProvider({
     baseURL: model.url,
@@ -49,7 +55,7 @@ export function activateConfiguredModel(model: ConfiguredModel): string {
   activeConfiguredModel = model;
   codeAgent = createCodeAgent(formatted);
 
-  setActiveModelName(model.name).catch(() => {});
+  void persistActiveModelName(model.name);
 
   const tui = getActiveTui();
   if (tui?.isActive) {
@@ -76,12 +82,20 @@ export async function initActiveModel(): Promise<void> {
   } catch {}
 }
 
-export function createCodeAgent(model = MODEL_ID) {
+export function createCodeAgent(
+  model = MODEL_ID,
+  toolRegistry: ToolRegistryService = registry,
+): ReturnType<
+  typeof llm.defineCall<{
+    history: string;
+    input: string;
+  }>
+> {
   if (!model) {
     throw new Error("No model configured. Please run /configure-model or set CODEFIXER_MODEL.");
   }
-  const { codemodeTool, tools: codemodeTools } = createCodemodeTools();
-  registry.register("codemode", codemodeTool);
+  const { codemodeTool, tools: codemodeTools } = createCodemodeTools({}, toolRegistry);
+  toolRegistry.register("codemode", codemodeTool);
   const githubContext = detectGithubRepoContext();
   const { current, defaultBranch } = detectGitBranches();
   const branchRule = defaultBranch

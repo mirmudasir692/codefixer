@@ -1,3 +1,14 @@
+import type { z } from "zod";
+
+export function parseJsonWithSchema<T>(raw: string, schema: z.ZodType<T>): T | null {
+  try {
+    const parsed = schema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export function safeParse<T = Record<string, unknown>>(args: unknown): T | null {
   if (typeof args !== "string") return args as T;
   try {

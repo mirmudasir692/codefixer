@@ -160,7 +160,10 @@ export function parseLspFrames(buffer: Buffer): { messages: unknown[]; remaining
 
     const jsonText = buffer.toString("utf-8", bodyStart, bodyEnd);
     try {
-      messages.push(JSON.parse(jsonText));
+      const parsed: unknown = JSON.parse(jsonText);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        messages.push(parsed);
+      }
     } catch {}
     offset = bodyEnd;
   }

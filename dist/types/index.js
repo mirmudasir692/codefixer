@@ -6,3 +6,5 @@ export * from "./models.js";
 export * from "./codemode.js";
 export * from "./git.js";
 export * from "./lsp.js";
+export * from "./memory.js";
+export * from "./repomap.js";

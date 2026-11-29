@@ -23,3 +23,17 @@ export type RevertResult = {
   filesReverted: string[];
   error?: string;
 };
+
+export interface HistoryService {
+  init(): Promise<void>;
+  getCheckpoints(): Promise<Checkpoint[]>;
+  beginMessage(messageId: number, messageText?: string): void;
+  snapshot(filePath: string, description: string): Promise<string>;
+  revertLast(): Promise<RevertResult>;
+  revertToCheckpoint(checkpointId: string): Promise<RevertResult>;
+  revertToMessage(messageId: number): Promise<RevertResult>;
+  revertFile(filePath: string): Promise<RevertResult>;
+  listCheckpoints(limit?: number): Promise<Checkpoint[]>;
+  isGitRepo(): Promise<boolean>;
+  gitCommitCheckpoint(message: string): Promise<string | null>;
+}

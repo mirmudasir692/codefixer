@@ -1,38 +1,42 @@
-import { glob, readFile, stat, writeFile, mkdir, rename } from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
+import { glob, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import type {
+  RepoMapCache,
+  RepoMapCacheEntry,
+  RepoMapOptions,
+  RepoMapResult,
+  RepoMapperService,
+} from "../types/index.js";
+import { parseJsonWithSchema } from "../utils/index.js";
 import {
   detectOutlineLanguage,
-  extractSymbols,
   extractImports,
+  extractSymbols,
   type OutlineSymbol,
 } from "../utils/outline.js";
 
-export interface RepoMapCacheEntry {
-  mtimeMs: number;
-  size: number;
-  symbols: OutlineSymbol[];
-  imports: string[];
-}
+export type { RepoMapCacheEntry, RepoMapOptions, RepoMapResult };
 
-interface RepoMapCache {
-  version: number;
-  files: Record<string, RepoMapCacheEntry>;
-}
+const OutlineSymbolSchema = z.object({
+  kind: z.enum(["function", "class", "interface", "type", "variable", "enum", "heading"]),
+  name: z.string(),
+  line: z.number(),
+  signature: z.string(),
+});
 
-export interface RepoMapOptions {
-  path?: string;
-  focus?: string;
-  maxTokens?: number;
-}
+const RepoMapCacheEntrySchema = z.object({
+  mtimeMs: z.number(),
+  size: z.number(),
+  symbols: z.array(OutlineSymbolSchema),
+  imports: z.array(z.string()),
+});
 
-export interface RepoMapResult {
-  map: string;
-  files: string[];
-  filesIncluded: number;
-  filesTotal: number;
-  truncated: boolean;
-}
+const RepoMapCacheSchema = z.object({
+  version: z.number(),
+  files: z.record(z.string(), RepoMapCacheEntrySchema),
+});
 
 const CACHE_VERSION = 1;
 const MAX_FILES = 2000;
@@ -125,7 +129,7 @@ function resolveImportTarget(
   return null;
 }
 
-export class RepoMapper {
+export class RepoMapper implements RepoMapperService {
   private rootDir: string;
   private cachePath: string;
   private cache: RepoMapCache | null = null;
@@ -136,11 +140,11 @@ export class RepoMapper {
     this.cachePath = path.join(this.rootDir, ".codefixer", "repomap.json");
   }
 
-  getParseCount(): number {
+  public getParseCount(): number {
     return this.parseCount;
   }
 
-  invalidate(filePath?: string): void {
+  public invalidate(filePath?: string): void {
     if (!this.cache) return;
     if (!filePath) {
       this.cache = { version: CACHE_VERSION, files: {} };
@@ -155,10 +159,10 @@ export class RepoMapper {
     if (this.cache) return this.cache;
     try {
       const raw = await readFile(this.cachePath, "utf-8");
-      const parsed = JSON.parse(raw) as RepoMapCache;
-      if (parsed && parsed.version === CACHE_VERSION && parsed.files) {
+      const parsed = parseJsonWithSchema(raw, RepoMapCacheSchema);
+      if (parsed && parsed.version === CACHE_VERSION) {
         this.cache = parsed;
-        return this.cache;
+        return parsed;
       }
     } catch {}
     this.cache = { version: CACHE_VERSION, files: {} };
@@ -199,7 +203,7 @@ export class RepoMapper {
     return entries;
   }
 
-  async buildMap(options: RepoMapOptions = {}): Promise<RepoMapResult> {
+  public async buildMap(options: RepoMapOptions = {}): Promise<RepoMapResult> {
     const subPath = options.path ?? ".";
     const maxTokens = Math.min(Math.max(100, options.maxTokens ?? 1500), 4000);
     const maxChars = maxTokens * 4;
