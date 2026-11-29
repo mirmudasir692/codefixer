@@ -77,8 +77,41 @@ export function createCodeAgent(model = MODEL_ID, toolRegistry = registry) {
     const githubRule = githubContext
         ? `\n   - For local git history, status, or diffs (e.g. "last git commit", "git log", "git status"), use run_shell with \`git\` commands (e.g. \`git log -n 1\`). Use GitHub tools only for remote GitHub data (PRs, issues, remote commits, reviews).\n   - This project's GitHub repository is ${githubContext.owner}/${githubContext.repo}. GitHub tools default owner and repo to it, so omit them unless the user names another repository.${branchRule}\n   - For the latest remote GitHub commit: call listCommits({ perPage: 1 }), then getCommit({ ref: <sha from that result> }) for changed files.`
         : "";
-    const mcpRule = mcpManager.hasConnectedServers()
-        ? "\n   - External MCP servers are connected. Call `list_mcp_tools({})` to discover available external tools (or `list_mcp_tools({ server, query })` for full schemas), then call `call_mcp_tool({ server, tool, args })` to invoke them."
+    const mcpRule = mcpManager.hasConfiguredServers()
+        ? `
+=== MCP DISCOVERY PROTOCOL ===
+MCP servers are NOT connected at startup. You must discover and connect on demand.
+Never assume a server or tool exists. Never call call_mcp_tool with a server you have not seen in a catalog or cache result in this session.
+Inside \`codemode\`, call \`await codemode.list_mcp_tools(...)\` and \`await codemode.call_mcp_tool(...)\`.
+
+STEP 0 — CATALOG (always first, cheap, starts nothing)
+  const { catalog } = await codemode.list_mcp_tools({})
+  Returns: [{ name, description, connected, cached, toolCount, lastError }]
+  - If the user names a server, or one description clearly matches the task, go to STEP 1 with that server.
+  - Otherwise go to STEP 2.
+
+STEP 1 — INSPECT ONE SERVER (connects it)
+  const { tools } = await codemode.list_mcp_tools({ server: "<name>" })
+  Returns that server's live tool schemas on \`.tools\`.
+  - Choose the tool whose description matches the task. Go to STEP 3.
+  - If no tool fits, go to STEP 2 (do not retry the same server).
+
+STEP 2 — SEARCH THE CACHE (no process started)
+  const { results } = await codemode.list_mcp_tools({ query: "<keywords from the task>" })
+  Returns cached tools on \`.results\`: [{ server, tool, description }].
+  - Pick the best result. Go to STEP 3.
+  - If empty or irrelevant: stop and tell the user no MCP server matches. Do NOT guess server names. Do NOT connect servers speculatively.
+
+STEP 3 — CALL
+  await codemode.call_mcp_tool({ server, tool, arguments: { ... } })
+  Connects automatically if needed. On error, report lastError verbatim and stop.
+
+RULES
+- Budget: at most 2 discovery calls (STEP 0 + one of STEP 1/2) before acting.
+- Never call list_mcp_tools in a loop to "explore". One search, then decide.
+- Prefer cache search (STEP 2) when the catalog shows more than 20 servers.
+- If a server has lastError set, do not retry it in this turn.
+- Server name, not tool name, is the unit of connection.`
         : "";
     return llm.defineCall({
         model,

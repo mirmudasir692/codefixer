@@ -1,4 +1,11 @@
 export {
+  getMcpCachePath,
+  loadMcpCache,
+  saveMcpCache,
+  searchMcpCache,
+  updateServerMcpCache,
+} from "./cache.js";
+export {
   buildEmptyMcpConfig,
   expandEnvVars,
   expandServerConfig,
@@ -13,6 +20,7 @@ export {
   mcpManager,
   sanitizeMcpIdentifier,
   type DirectMcpToolEntry,
+  type InspectServerResult,
   type McpManagerDeps,
 } from "./manager.js";
 export { normalizeMcpCallResult, truncateText, type NormalizedMcpResult } from "./result.js";

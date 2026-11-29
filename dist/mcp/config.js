@@ -6,6 +6,8 @@ import { z } from "zod";
 import { DEFAULT_MCP_SETTINGS, MCP_CONFIG_FILENAME, MCP_TRUST_FILENAME } from "../constants/mcp.js";
 import { confirm } from "../utils/cli.js";
 const McpBaseServerSchema = z.object({
+    description: z.string().optional(),
+    connect: z.enum(["lazy", "eager"]).optional(),
     disabled: z.boolean().optional(),
     expose: z.enum(["gateway", "direct"]).optional(),
     allowTools: z.array(z.string().min(1)).optional(),
@@ -28,6 +30,7 @@ const McpSettingsPartialSchema = z
     connectTimeoutMs: z.number().int().positive().optional(),
     callTimeoutMs: z.number().int().positive().optional(),
     maxOutputChars: z.number().int().positive().optional(),
+    idleTimeoutMs: z.number().int().nonnegative().optional(),
 })
     .strict();
 const McpConfigFileSchema = z

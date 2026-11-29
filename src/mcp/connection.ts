@@ -10,6 +10,7 @@ import type { JSONSchema7 } from "json-schema";
 import { MCP_CLIENT_NAME, MCP_CLIENT_VERSION } from "../constants/mcp.js";
 import type {
   McpConfigSource,
+  McpConnectMode,
   McpConnectionState,
   McpExposeMode,
   McpResolvedServer,
@@ -30,6 +31,7 @@ export class McpConnection {
   public readonly config: McpServerConfig;
   public readonly source: McpConfigSource;
   public readonly expose: McpExposeMode;
+  public readonly connectMode: McpConnectMode;
 
   private client: Client | null = null;
   private transport: Transport | null = null;
@@ -38,12 +40,14 @@ export class McpConnection {
   private tools: McpToolInfo[] = [];
   private lastError: string | null = null;
   private stderrTail: string[] = [];
+  private lastUsedAt = 0;
 
   constructor(resolved: McpResolvedServer) {
     this.name = resolved.name;
     this.config = resolved.config;
     this.source = resolved.source;
     this.expose = resolved.config.expose ?? "gateway";
+    this.connectMode = this.expose === "direct" ? "eager" : (resolved.config.connect ?? "lazy");
     this.transportType = isStdioServerConfig(resolved.config) ? "stdio" : "http";
   }
 
@@ -55,11 +59,24 @@ export class McpConnection {
     return this.tools;
   }
 
+  public getLastError(): string | null {
+    return this.lastError;
+  }
+
+  public getLastUsedAt(): number {
+    return this.lastUsedAt;
+  }
+
+  public getInstructions(): string | undefined {
+    return this.client?.getInstructions();
+  }
+
   public getStatus(): McpServerStatus {
     return {
       name: this.name,
       transport: this.transportType,
       state: this.state,
+      connect: this.connectMode,
       toolCount: this.tools.length,
       error: this.lastError,
       source: this.source,
@@ -89,6 +106,7 @@ export class McpConnection {
       }
       this.tools = await withTimeout(this.fetchFilteredTools(), timeoutMs);
       this.state = "connected";
+      this.lastUsedAt = Date.now();
     } catch (err: unknown) {
       const baseMsg = err instanceof Error ? err.message : String(err);
       const stderrSuffix =
@@ -114,6 +132,7 @@ export class McpConnection {
       );
     }
 
+    this.lastUsedAt = Date.now();
     const result = await withTimeout(
       this.client.callTool({
         name: toolName,
@@ -121,6 +140,7 @@ export class McpConnection {
       }),
       timeoutMs,
     );
+    this.lastUsedAt = Date.now();
 
     return result as {
       content?: unknown[];

@@ -520,7 +520,7 @@ async function handleInput(
       for (const s of statuses) {
         const errSuffix = s.error ? ` — ${s.error}` : "";
         logger.info(
-          `  ${s.name} [${s.transport}, ${s.source}, ${s.expose}] ${s.state} (${s.toolCount} tools)${errSuffix}`,
+          `  ${s.name} [${s.transport}, ${s.source}, ${s.connect}, ${s.expose}] ${s.state} (${s.toolCount} tools)${errSuffix}`,
         );
       }
       logger.info("");
@@ -529,16 +529,33 @@ async function handleInput(
 
     if (subcommand === "tools") {
       const serverName = args[0];
-      const tools = mcpManager.listTools(serverName ? { server: serverName } : {});
+      if (serverName) {
+        const inspected = await mcpManager.inspectServer(serverName);
+        if (!inspected.ok) {
+          logger.warn(`\n${inspected.error ?? `Failed to inspect "${serverName}".`}\n`);
+          return false;
+        }
+        if (inspected.tools.length === 0) {
+          logger.info(`\nNo tools found for MCP server "${serverName}".\n`);
+          return false;
+        }
+        logger.info(`\nMCP Tools (${serverName}):`);
+        for (const t of inspected.tools) {
+          const desc = t.description.split(/\r?\n/)[0] ?? "";
+          logger.info(`  ${t.server}.${t.name}${desc ? ` — ${desc}` : ""}`);
+        }
+        logger.info("");
+        return false;
+      }
+
+      const tools = mcpManager.listTools();
       if (tools.length === 0) {
         logger.info(
-          serverName
-            ? `\nNo tools found for MCP server "${serverName}".\n`
-            : "\nNo MCP tools available.\n",
+          "\nNo MCP servers are currently connected. Run /mcp tools <server> to connect and inspect one.\n",
         );
         return false;
       }
-      logger.info("\nMCP Tools:");
+      logger.info("\nConnected MCP Tools:");
       for (const t of tools) {
         const desc = t.description.split(/\r?\n/)[0] ?? "";
         logger.info(`  ${t.server}.${t.name}${desc ? ` — ${desc}` : ""}`);

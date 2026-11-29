@@ -1,7 +1,9 @@
+import { homedir } from "node:os";
 import { DEFAULT_MCP_SETTINGS } from "../constants/mcp.js";
 import { confirm, confirmDestructive } from "../utils/cli.js";
 import { formatToolArgs } from "../utils/format.js";
 import { logger } from "../utils/logger.js";
+import { loadMcpCache, searchMcpCache, updateServerMcpCache } from "./cache.js";
 import { loadMcpConfig } from "./config.js";
 import { McpConnection } from "./connection.js";
 import { normalizeMcpCallResult } from "./result.js";
@@ -11,9 +13,13 @@ export function sanitizeMcpIdentifier(raw) {
 }
 export class McpManager {
     connections = new Map();
+    inFlightConnects = new Map();
     settings = { ...DEFAULT_MCP_SETTINGS };
+    cache = {};
+    homeDir = homedir();
     warnings = [];
     initPromise = null;
+    idleTimer = null;
     confirmFn;
     confirmDestructiveFn;
     constructor(deps = {}) {
@@ -33,10 +39,9 @@ export class McpManager {
         }
     }
     startBackgroundInit(options = {}, onReady) {
-        const run = this.init(options).then(() => {
+        return this.init(options).then(() => {
             onReady?.();
         });
-        return run;
     }
     async whenReady() {
         if (this.initPromise) {
@@ -49,6 +54,13 @@ export class McpManager {
     getSettings() {
         return { ...this.settings };
     }
+    hasConfiguredServers() {
+        for (const conn of this.connections.values()) {
+            if (!conn.config.disabled)
+                return true;
+        }
+        return false;
+    }
     hasConnectedServers() {
         for (const conn of this.connections.values()) {
             if (conn.getState() === "connected")
@@ -58,6 +70,78 @@ export class McpManager {
     }
     getStatuses() {
         return Array.from(this.connections.values()).map((conn) => conn.getStatus());
+    }
+    getCatalog() {
+        const entries = [];
+        for (const conn of this.connections.values()) {
+            if (conn.config.disabled)
+                continue;
+            const cachedEntry = this.cache[conn.name];
+            const connected = conn.getState() === "connected";
+            const toolCount = connected ? conn.getTools().length : (cachedEntry?.tools.length ?? 0);
+            const description = conn.config.description ?? cachedEntry?.description ?? "";
+            entries.push({
+                name: conn.name,
+                description,
+                connected,
+                cached: Boolean(cachedEntry),
+                toolCount,
+                lastError: conn.getLastError(),
+            });
+        }
+        return entries;
+    }
+    searchCache(query) {
+        const allowed = new Set();
+        const effectiveCache = { ...this.cache };
+        for (const conn of this.connections.values()) {
+            if (conn.config.disabled)
+                continue;
+            allowed.add(conn.name);
+            if (conn.getState() === "connected") {
+                effectiveCache[conn.name] = {
+                    updatedAt: new Date().toISOString(),
+                    description: conn.config.description ?? conn.getInstructions(),
+                    tools: conn.getTools(),
+                };
+            }
+        }
+        return searchMcpCache(effectiveCache, query, allowed);
+    }
+    async inspectServer(serverName) {
+        await this.whenReady();
+        const conn = this.connections.get(serverName);
+        if (!conn) {
+            return {
+                ok: false,
+                server: serverName,
+                tools: [],
+                error: `Unknown MCP server "${serverName}". Call list_mcp_tools({}) to see configured servers.`,
+            };
+        }
+        if (conn.config.disabled) {
+            return {
+                ok: false,
+                server: serverName,
+                tools: [],
+                error: `MCP server "${serverName}" is disabled.`,
+            };
+        }
+        await this.ensureConnected(conn);
+        if (conn.getState() !== "connected") {
+            return {
+                ok: false,
+                server: serverName,
+                tools: [],
+                error: conn.getLastError() ?? `Failed to connect to MCP server "${serverName}".`,
+            };
+        }
+        return {
+            ok: true,
+            server: serverName,
+            tools: conn.getTools(),
+            error: null,
+        };
     }
     listTools(filter = {}) {
         const query = filter.query?.trim().toLowerCase();
@@ -114,7 +198,26 @@ export class McpManager {
                 text: "",
                 content: [],
                 truncated: false,
-                error: `Unknown MCP server "${serverName}". Call list_mcp_tools({}) to see available servers.`,
+                error: `Unknown MCP server "${serverName}". Call list_mcp_tools({}) to see configured servers.`,
+            };
+        }
+        if (conn.config.disabled) {
+            return {
+                ok: false,
+                text: "",
+                content: [],
+                truncated: false,
+                error: `MCP server "${serverName}" is disabled.`,
+            };
+        }
+        await this.ensureConnected(conn);
+        if (conn.getState() !== "connected") {
+            return {
+                ok: false,
+                text: "",
+                content: [],
+                truncated: false,
+                error: conn.getLastError() ?? `MCP server "${serverName}" failed to connect.`,
             };
         }
         const toolInfo = conn.getTools().find((t) => t.name === toolName);
@@ -148,7 +251,7 @@ export class McpManager {
         if (!conn) {
             throw new Error(`Unknown MCP server: ${serverName}`);
         }
-        await conn.connect(this.settings.connectTimeoutMs);
+        await this.connectAndCache(conn);
         return conn.getStatus();
     }
     async disable(serverName) {
@@ -159,23 +262,89 @@ export class McpManager {
         await conn.disable();
         return conn.getStatus();
     }
+    async reapIdleConnections(now = Date.now()) {
+        const timeout = this.settings.idleTimeoutMs;
+        if (timeout <= 0)
+            return [];
+        const reaped = [];
+        for (const conn of this.connections.values()) {
+            if (conn.connectMode === "eager")
+                continue;
+            if (conn.getState() !== "connected")
+                continue;
+            if (now - conn.getLastUsedAt() >= timeout) {
+                await conn.close();
+                reaped.push(conn.name);
+            }
+        }
+        return reaped;
+    }
     async shutdownAll() {
+        if (this.idleTimer) {
+            clearInterval(this.idleTimer);
+            this.idleTimer = null;
+        }
+        this.inFlightConnects.clear();
         const active = Array.from(this.connections.values());
         await Promise.allSettled(active.map((conn) => conn.close()));
         this.connections.clear();
     }
     async performInit(options) {
         await this.shutdownAll();
-        const loaded = await loadMcpConfig(options);
+        this.homeDir = options.homeDir ?? homedir();
+        const [loaded, cache] = await Promise.all([loadMcpConfig(options), loadMcpCache(this.homeDir)]);
         this.settings = loaded.settings;
+        this.cache = cache;
         this.warnings = [...loaded.warnings];
-        const conns = loaded.servers.map((srv) => new McpConnection(srv));
-        for (const conn of conns) {
+        const eagerConns = [];
+        for (const srv of loaded.servers) {
+            const conn = new McpConnection(srv);
             this.connections.set(conn.name, conn);
+            if (conn.config.disabled) {
+                await conn.disable();
+            }
+            else if (conn.connectMode === "eager") {
+                eagerConns.push(conn);
+            }
         }
-        await Promise.allSettled(conns.map((conn) => conn.connect(this.settings.connectTimeoutMs)));
+        if (eagerConns.length > 0) {
+            await Promise.allSettled(eagerConns.map((conn) => this.connectAndCache(conn)));
+        }
+        if (this.settings.idleTimeoutMs > 0) {
+            const checkInterval = Math.min(Math.max(this.settings.idleTimeoutMs / 2, 5_000), 60_000);
+            this.idleTimer = setInterval(() => {
+                void this.reapIdleConnections();
+            }, checkInterval);
+            this.idleTimer.unref?.();
+        }
         for (const warning of this.warnings) {
             logger.warn(`[mcp] ${warning}`);
+        }
+    }
+    async ensureConnected(conn) {
+        if (conn.getState() === "connected")
+            return;
+        const existing = this.inFlightConnects.get(conn.name);
+        if (existing) {
+            await existing;
+            return;
+        }
+        const promise = this.connectAndCache(conn).finally(() => {
+            if (this.inFlightConnects.get(conn.name) === promise) {
+                this.inFlightConnects.delete(conn.name);
+            }
+        });
+        this.inFlightConnects.set(conn.name, promise);
+        await promise;
+    }
+    async connectAndCache(conn) {
+        await conn.connect(this.settings.connectTimeoutMs);
+        if (conn.getState() === "connected") {
+            try {
+                const desc = conn.config.description ?? conn.getInstructions();
+                this.cache = await updateServerMcpCache(this.cache, conn.name, conn.getTools(), desc, this.homeDir);
+            }
+            catch { }
         }
     }
     async checkApproval(conn, toolName, toolInfo, args) {

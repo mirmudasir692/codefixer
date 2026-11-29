@@ -12,6 +12,7 @@ export class McpConnection {
     config;
     source;
     expose;
+    connectMode;
     client = null;
     transport = null;
     state = "idle";
@@ -19,11 +20,13 @@ export class McpConnection {
     tools = [];
     lastError = null;
     stderrTail = [];
+    lastUsedAt = 0;
     constructor(resolved) {
         this.name = resolved.name;
         this.config = resolved.config;
         this.source = resolved.source;
         this.expose = resolved.config.expose ?? "gateway";
+        this.connectMode = this.expose === "direct" ? "eager" : (resolved.config.connect ?? "lazy");
         this.transportType = isStdioServerConfig(resolved.config) ? "stdio" : "http";
     }
     getState() {
@@ -32,11 +35,21 @@ export class McpConnection {
     getTools() {
         return this.tools;
     }
+    getLastError() {
+        return this.lastError;
+    }
+    getLastUsedAt() {
+        return this.lastUsedAt;
+    }
+    getInstructions() {
+        return this.client?.getInstructions();
+    }
     getStatus() {
         return {
             name: this.name,
             transport: this.transportType,
             state: this.state,
+            connect: this.connectMode,
             toolCount: this.tools.length,
             error: this.lastError,
             source: this.source,
@@ -64,6 +77,7 @@ export class McpConnection {
             }
             this.tools = await withTimeout(this.fetchFilteredTools(), timeoutMs);
             this.state = "connected";
+            this.lastUsedAt = Date.now();
         }
         catch (err) {
             const baseMsg = err instanceof Error ? err.message : String(err);
@@ -77,10 +91,12 @@ export class McpConnection {
         if (!this.client || this.state !== "connected") {
             throw new Error(`MCP server "${this.name}" is not connected (state: ${this.state}${this.lastError ? `, error: ${this.lastError}` : ""}). Try /mcp reconnect ${this.name}.`);
         }
+        this.lastUsedAt = Date.now();
         const result = await withTimeout(this.client.callTool({
             name: toolName,
             arguments: args,
         }), timeoutMs);
+        this.lastUsedAt = Date.now();
         return result;
     }
     async disable() {

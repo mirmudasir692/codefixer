@@ -369,8 +369,8 @@ Configure servers globally in `~/.codefixer/mcp.json` or per-project in `.codefi
 }
 ```
 
-- **Discovery & Invocation:** `list_mcp_tools` and `call_mcp_tool` are exposed by default; set `"expose": "direct"` on a server to register its tools directly as `mcp__<server>__<tool>` in `codemode`.
-- **Safety:** Project `.codefixer/mcp.json` files require one-time SHA-256 trust confirmation; non-read-only MCP tool calls prompt for approval unless listed in `autoApprove`.
+- **Lazy Discovery & Caching:** Servers are `"connect": "lazy"` by default (no processes spawned at startup). `list_mcp_tools({})` returns the configured server catalog, `list_mcp_tools({ server })` connects that server on demand and caches its tools in `~/.codefixer/mcp-cache.json`, and `list_mcp_tools({ query })` searches the cache without starting any process. Set `"connect": "eager"` or `"expose": "direct"` to connect at startup.
+- **Idle Reaper & Safety:** Unused lazy servers disconnect after `idleTimeoutMs` (default `600000` ms; `0` disables). Project `.codefixer/mcp.json` files require one-time SHA-256 trust confirmation; non-read-only MCP tool calls prompt for approval unless listed in `autoApprove`.
 - **REPL Commands:** `/mcp`, `/mcp tools [server]`, `/mcp reconnect <server>`, `/mcp disable <server>`.
 
 ---

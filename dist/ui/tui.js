@@ -7,6 +7,7 @@ export const SLASH_COMMANDS = [
     { name: "/models", description: "List and choose configured models" },
     { name: "/configure-model", description: "Configure and store a new model" },
     { name: "/messages", description: "List conversation messages & change counts" },
+    { name: "/mcp", description: "Inspect MCP servers, tools, reconnect, or disable" },
     { name: "/sessions", description: "List saved SQLite sessions" },
     { name: "/session", description: "Create, load, rename, or delete a session" },
     { name: "/history", description: "Show recent checkpoints & diff timeline" },

@@ -48,6 +48,7 @@ describe("Slash Command Autocomplete", () => {
     assert.ok(names.includes("/model"));
     assert.ok(names.includes("/models"));
     assert.ok(names.includes("/messages"));
+    assert.ok(names.includes("/mcp"));
     assert.ok(!names.includes("/help"));
   });
 

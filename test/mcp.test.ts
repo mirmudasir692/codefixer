@@ -10,6 +10,7 @@ import {
   loadMcpConfig,
   normalizeMcpCallResult,
   sanitizeMcpIdentifier,
+  searchMcpCache,
   truncateText,
 } from "../src/mcp/index.js";
 import { registerDirectMcpTools } from "../src/tools/mcp.js";
@@ -75,6 +76,39 @@ describe("MCP unit helpers", () => {
     assert.equal(errRes.error, "boom");
   });
 
+  test("searchMcpCache matches keywords across server, tool, and description", () => {
+    const matches = searchMcpCache(
+      {
+        playwright: {
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          tools: [
+            {
+              server: "playwright",
+              name: "browser_screenshot",
+              description: "Take a PNG screenshot of the current page",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ],
+        },
+        postgres: {
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          tools: [
+            {
+              server: "postgres",
+              name: "query",
+              description: "Run read-only SQL query",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ],
+        },
+      },
+      "screenshot png",
+    );
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0]?.server, "playwright");
+    assert.equal(matches[0]?.tool, "browser_screenshot");
+  });
+
   test("loadMcpConfig merges global and trusted project configs and skips untrusted", async () => {
     const home = await makeTempDir("mcp-home-");
     const repo = await makeTempDir("mcp-repo-");
@@ -100,7 +134,6 @@ describe("MCP unit helpers", () => {
       }),
     );
 
-    // Declining trust skips project config
     const declined = await loadMcpConfig({
       homeDir: home,
       cwd: repo,
@@ -108,10 +141,8 @@ describe("MCP unit helpers", () => {
     });
     assert.equal(declined.servers.length, 2);
     assert.equal(declined.warnings.length, 1);
-    const sharedDeclined = declined.servers.find((s) => s.name === "shared");
-    assert.equal(sharedDeclined?.source, "global");
+    assert.equal(declined.servers.find((s) => s.name === "shared")?.source, "global");
 
-    // Approving trust persists hash and overrides global
     let promptCount = 0;
     const approved = await loadMcpConfig({
       homeDir: home,
@@ -122,10 +153,8 @@ describe("MCP unit helpers", () => {
       },
     });
     assert.equal(promptCount, 1);
-    const sharedApproved = approved.servers.find((s) => s.name === "shared");
-    assert.equal(sharedApproved?.source, "project");
+    assert.equal(approved.servers.find((s) => s.name === "shared")?.source, "project");
 
-    // Second load with unchanged file does not prompt again
     const cached = await loadMcpConfig({
       homeDir: home,
       cwd: repo,
@@ -139,8 +168,8 @@ describe("MCP unit helpers", () => {
   });
 });
 
-describe("MCP integration (stdio fixture server)", () => {
-  test("connects, lists tools, enforces approvals, handles timeouts, and shuts down", async () => {
+describe("MCP lazy discovery, caching, approvals, and idle reaping", () => {
+  test("does not connect lazy servers at startup, caches tools on inspect, and connects on demand", async () => {
     const home = await makeTempDir("mcp-int-home-");
     const repo = await makeTempDir("mcp-int-repo-");
     await mkdir(path.join(home, ".codefixer"), { recursive: true });
@@ -149,12 +178,19 @@ describe("MCP integration (stdio fixture server)", () => {
       path.join(home, ".codefixer", "mcp.json"),
       JSON.stringify({
         mcpServers: {
-          echo: {
+          lazyEcho: {
+            description: "Echo and test fixture server",
+            command: TSX_BIN,
+            args: [FIXTURE_SERVER],
+          },
+          eagerDirect: {
+            description: "Direct eager echo server",
             command: TSX_BIN,
             args: [FIXTURE_SERVER],
             expose: "direct",
           },
-          broken: {
+          brokenLazy: {
+            description: "Broken binary",
             command: "nonexistent-mcp-binary-xyz-12345",
           },
         },
@@ -162,6 +198,7 @@ describe("MCP integration (stdio fixture server)", () => {
           connectTimeoutMs: 10000,
           callTimeoutMs: 300,
           maxOutputChars: 1000,
+          idleTimeoutMs: 600000,
         },
       }),
     );
@@ -184,53 +221,92 @@ describe("MCP integration (stdio fixture server)", () => {
     await manager.init({ homeDir: home, cwd: repo });
 
     try {
-      const statuses = manager.getStatuses();
-      const echoStatus = statuses.find((s) => s.name === "echo");
-      const brokenStatus = statuses.find((s) => s.name === "broken");
-      assert.equal(echoStatus?.state, "connected");
-      assert.equal(echoStatus?.toolCount, 4);
-      assert.equal(brokenStatus?.state, "failed");
+      // At startup: lazy servers remain idle, direct/eager server is connected
+      const catalog = manager.getCatalog();
+      assert.equal(catalog.find((c) => c.name === "lazyEcho")?.connected, false);
+      assert.equal(catalog.find((c) => c.name === "brokenLazy")?.connected, false);
+      assert.equal(catalog.find((c) => c.name === "eagerDirect")?.connected, true);
+
+      // STEP 1: inspectServer connects lazyEcho on demand and populates cache
+      const inspected = await manager.inspectServer("lazyEcho");
+      assert.equal(inspected.ok, true);
+      assert.equal(inspected.tools.length, 4);
+      assert.equal(manager.getCatalog().find((c) => c.name === "lazyEcho")?.connected, true);
 
       // Read-only tool executes without prompting
-      const echoRes = await manager.callTool("echo", "echo", { message: "hi" });
+      const echoRes = await manager.callTool("lazyEcho", "echo", { message: "hi" });
       assert.equal(echoRes.ok, true);
       assert.equal(echoRes.text, "echo:hi");
       assert.equal(confirmCalls, 0);
 
       // Mutating tool denied -> User denied
-      const deniedRes = await manager.callTool("echo", "mutate", { value: "x" });
+      const deniedRes = await manager.callTool("lazyEcho", "mutate", { value: "x" });
       assert.equal(deniedRes.ok, false);
       assert.equal(deniedRes.error, "User denied");
       assert.equal(confirmCalls, 1);
 
       // Mutating tool approved -> succeeds
       allowMutate = true;
-      const approvedRes = await manager.callTool("echo", "mutate", { value: "y" });
+      const approvedRes = await manager.callTool("lazyEcho", "mutate", { value: "y" });
       assert.equal(approvedRes.ok, true);
       assert.equal(approvedRes.text, "mutated:y");
       assert.equal(confirmCalls, 2);
 
       // Destructive tool uses confirmDestructive
-      const dangerRes = await manager.callTool("echo", "danger", { target: "db" });
+      const dangerRes = await manager.callTool("lazyEcho", "danger", { target: "db" });
       assert.equal(dangerRes.ok, false);
       assert.equal(dangerRes.error, "User denied");
       assert.equal(destructiveCalls, 1);
 
       // Timeout returns error
-      const slowRes = await manager.callTool("echo", "slow", { ms: 1500 });
+      const slowRes = await manager.callTool("lazyEcho", "slow", { ms: 1500 });
       assert.equal(slowRes.ok, false);
       assert.match(slowRes.error ?? "", /timed out/i);
+
+      // Broken lazy server fails only when called
+      const brokenRes = await manager.callTool("brokenLazy", "anything", {});
+      assert.equal(brokenRes.ok, false);
+      assert.ok(brokenRes.error && brokenRes.error.length > 0);
 
       // Direct tool registration in ToolRegistry
       const reg = new ToolRegistry();
       const count = registerDirectMcpTools(reg, manager);
       assert.equal(count, 4);
-      const directOut = await reg.execute("mcp__echo__echo", { message: "direct" });
-      assert.deepEqual((directOut as { text: string }).text, "echo:direct");
+      const directOut = await reg.execute("mcp__eagerDirect__echo", { message: "direct" });
+      assert.equal((directOut as { text: string }).text, "echo:direct");
     } finally {
       await manager.shutdownAll();
     }
 
-    assert.equal(manager.getStatuses().length, 0);
+    // Fresh manager reads persisted cache without connecting lazyEcho
+    const manager2 = new McpManager({ confirm: async () => true });
+    await manager2.init({ homeDir: home, cwd: repo });
+    try {
+      const cat2 = manager2.getCatalog();
+      const lazyCat = cat2.find((c) => c.name === "lazyEcho");
+      assert.equal(lazyCat?.connected, false);
+      assert.equal(lazyCat?.cached, true);
+      assert.equal(lazyCat?.toolCount, 4);
+
+      // STEP 2: searchCache finds tool without starting process
+      const cacheMatches = manager2.searchCache("mutating");
+      assert.ok(cacheMatches.some((m) => m.server === "lazyEcho" && m.tool === "mutate"));
+      assert.equal(manager2.getCatalog().find((c) => c.name === "lazyEcho")?.connected, false);
+
+      // STEP 3: callTool auto-connects lazyEcho on demand
+      const autoRes = await manager2.callTool("lazyEcho", "echo", { message: "auto" });
+      assert.equal(autoRes.ok, true);
+      assert.equal(autoRes.text, "echo:auto");
+      assert.equal(manager2.getCatalog().find((c) => c.name === "lazyEcho")?.connected, true);
+
+      // Idle reaper disconnects lazyEcho but keeps eagerDirect connected
+      const reaped = await manager2.reapIdleConnections(Date.now() + 700_000);
+      assert.ok(reaped.includes("lazyEcho"));
+      assert.ok(!reaped.includes("eagerDirect"));
+      assert.equal(manager2.getCatalog().find((c) => c.name === "lazyEcho")?.connected, false);
+      assert.equal(manager2.getCatalog().find((c) => c.name === "eagerDirect")?.connected, true);
+    } finally {
+      await manager2.shutdownAll();
+    }
   });
 });
