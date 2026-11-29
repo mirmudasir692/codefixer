@@ -26,9 +26,8 @@ export type MessageEntry = {
 };
 
 export type ReplState = {
-  history: string;
+  sessionId: string;
   messageIndex: number;
-  messages: MessageEntry[];
 };
 
 export interface AgentToolCall {

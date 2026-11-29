@@ -23,6 +23,7 @@ import { resetSession } from "./session.js";
 import { historyManager } from "./core/history.js";
 import { memoryStore, type MemoryCategory } from "./core/memory.js";
 import { markProjectContextDirty } from "./core/projectContext.js";
+import { sessionStore } from "./core/sessionStore.js";
 import { logger, usePromptInterface, promptInput, getVersion } from "./utils/index.js";
 import { Tui, setActiveTui, getActiveTui } from "./ui/tui.js";
 import { lspManager } from "./lsp/index.js";
@@ -30,8 +31,21 @@ import type { ReplState, TuiStatus } from "./types/index.js";
 
 const MAX_HISTORY_CHARS = 8000;
 
-function newState(): ReplState {
-  return { history: "", messageIndex: 0, messages: [] };
+function newState(resumeSessionId?: string): ReplState {
+  if (resumeSessionId) {
+    const existing = sessionStore.getSession(resumeSessionId);
+    if (existing) {
+      return {
+        sessionId: existing.id,
+        messageIndex: sessionStore.getLastMessageIndex(existing.id),
+      };
+    }
+    logger.warn(`\nSession "${resumeSessionId}" not found. Starting a new session.\n`);
+  }
+
+  const modelName = getActiveConfiguredModel()?.name ?? MODEL_ID ?? undefined;
+  const created = sessionStore.createSession({ model: modelName });
+  return { sessionId: created.id, messageIndex: 0 };
 }
 
 async function handleInput(
@@ -65,6 +79,8 @@ async function handleInput(
     logger.info("  /models [name]       List and choose configured models");
     logger.info("  /configure-model     Add and configure a new model (URL, API key, name)");
     logger.info("  /messages            List your messages with their change counts");
+    logger.info("  /sessions            List saved SQLite sessions");
+    logger.info("  /session <cmd>       new [title] | load <id> | rename <title> | rm <id>");
     logger.info("  /history             Show recent checkpoints");
     logger.info("  /undo                Revert the most recent change");
     logger.info("  /revert <n>          Revert all changes made from message n onward");
@@ -270,10 +286,102 @@ async function handleInput(
     return false;
   }
 
+  if (trimmed === "/sessions") {
+    const sessions = sessionStore.listSessions(20);
+    if (sessions.length === 0) {
+      logger.info("\nNo saved sessions yet.\n");
+      return false;
+    }
+    logger.info("\nSessions:");
+    for (const s of sessions) {
+      const active = s.id === state.sessionId ? "* " : "  ";
+      const title = s.title ?? "(untitled)";
+      logger.info(`${active}[${s.id}] ${title} (${s.messageCount} msgs, ${s.updatedAt})`);
+    }
+    logger.info("");
+    return false;
+  }
+
+  if (trimmed === "/session" || trimmed.startsWith("/session ")) {
+    const rest = trimmed.slice("/session".length).trim();
+    if (!rest) {
+      const current = sessionStore.getSession(state.sessionId);
+      logger.info(
+        `\nActive session: [${state.sessionId}] ${current?.title ?? "(untitled)"}\n` +
+          "Usage: /session new [title] | /session load <id> | /session rename <title> | /session rm <id>\n",
+      );
+      return false;
+    }
+
+    if (rest === "new" || rest.startsWith("new ")) {
+      const title = rest.slice(3).trim() || undefined;
+      const modelName = getActiveConfiguredModel()?.name ?? MODEL_ID ?? undefined;
+      const created = sessionStore.createSession({ title, model: modelName });
+      state.sessionId = created.id;
+      state.messageIndex = 0;
+      logger.info(`\n✓ Started new session [${created.id}]${title ? `: ${title}` : ""}\n`);
+      return false;
+    }
+
+    if (rest.startsWith("load ")) {
+      const targetId = rest.slice(5).trim();
+      const target = targetId ? sessionStore.getSession(targetId) : null;
+      if (!target) {
+        logger.warn(`\nSession "${targetId}" not found.\n`);
+        return false;
+      }
+      state.sessionId = target.id;
+      state.messageIndex = sessionStore.getLastMessageIndex(target.id);
+      logger.info(
+        `\n✓ Loaded session [${target.id}]${target.title ? `: ${target.title}` : ""} (${state.messageIndex} msgs)\n`,
+      );
+      return false;
+    }
+
+    if (rest.startsWith("rename ")) {
+      const title = rest.slice(7).trim();
+      if (!title) {
+        logger.warn("\nUsage: /session rename <title>\n");
+        return false;
+      }
+      sessionStore.renameSession(state.sessionId, title);
+      logger.info(`\n✓ Renamed session [${state.sessionId}] to "${title}"\n`);
+      return false;
+    }
+
+    if (rest.startsWith("rm ")) {
+      const targetId = rest.slice(3).trim();
+      const target = targetId ? sessionStore.getSession(targetId) : null;
+      if (!target) {
+        logger.warn(`\nSession "${targetId}" not found.\n`);
+        return false;
+      }
+      if (target.id === state.sessionId) {
+        logger.warn(
+          "\nCannot delete the currently active session. Switch with /session new first.\n",
+        );
+        return false;
+      }
+      sessionStore.deleteSession(target.id);
+      logger.info(`\n✓ Deleted session [${target.id}]\n`);
+      return false;
+    }
+
+    logger.warn(
+      "\nUsage: /session new [title] | /session load <id> | /session rename <title> | /session rm <id>\n",
+    );
+    return false;
+  }
+
   if (trimmed === "/messages") {
     const checkpoints = await historyManager.getCheckpoints();
+    const entries = sessionStore.getEntries(state.sessionId);
     const known = new Map<number, string>();
-    for (const m of state.messages) known.set(m.index, m.text);
+    for (const entry of entries) {
+      if (entry.role === "user") {
+        known.set(entry.messageIndex, entry.content);
+      }
+    }
     for (const cp of checkpoints) {
       if (cp.messageId === undefined) continue;
       if (!known.get(cp.messageId)) {
@@ -322,9 +430,11 @@ async function handleInput(
     if (result.ok) {
       const files = result.filesReverted.join(", ");
       logger.info(`\n✓ Reverted change [${result.checkpointId}]: ${files}\n`);
-      state.history = (state.history + `\n(user undid the last change: ${files})\n`).slice(
-        -MAX_HISTORY_CHARS,
-      );
+      sessionStore.appendEntry(state.sessionId, {
+        messageIndex: state.messageIndex,
+        role: "system",
+        content: `(user undid the last change: ${files})`,
+      });
     } else {
       logger.warn(result.error ?? "Failed to revert.");
     }
@@ -347,9 +457,11 @@ async function handleInput(
       const result = await historyManager.revertFile(filePath);
       if (result.ok) {
         logger.info(`\n✓ Reverted ${filePath} to previous version.\n`);
-        state.history = (
-          state.history + `\n(user reverted ${filePath} to its previous version)\n`
-        ).slice(-MAX_HISTORY_CHARS);
+        sessionStore.appendEntry(state.sessionId, {
+          messageIndex: state.messageIndex,
+          role: "system",
+          content: `(user reverted ${filePath} to its previous version)`,
+        });
       } else {
         logger.warn(result.error ?? `Failed to revert ${filePath}.`);
       }
@@ -361,10 +473,11 @@ async function handleInput(
           ? result.filesReverted.join(", ")
           : "(no files changed)";
         logger.info(`\n✓ Reverted all changes from message ${targetMessage} onward: ${files}\n`);
-        state.history = (
-          state.history +
-          `\n(user reverted all file changes made from message ${targetMessage} onward)\n`
-        ).slice(-MAX_HISTORY_CHARS);
+        sessionStore.appendEntry(state.sessionId, {
+          messageIndex: state.messageIndex,
+          role: "system",
+          content: `(user reverted all file changes made from message ${targetMessage} onward)`,
+        });
       } else {
         logger.warn(result.error ?? `Failed to revert message ${targetMessage}.`);
       }
@@ -372,10 +485,11 @@ async function handleInput(
       const result = await historyManager.revertToCheckpoint(arg);
       if (result.ok) {
         logger.info(`\n✓ Reverted to checkpoint [${arg}]: ${result.filesReverted.join(", ")}\n`);
-        state.history = (
-          state.history +
-          `\n(user reverted to checkpoint ${arg}: ${result.filesReverted.join(", ")})\n`
-        ).slice(-MAX_HISTORY_CHARS);
+        sessionStore.appendEntry(state.sessionId, {
+          messageIndex: state.messageIndex,
+          role: "system",
+          content: `(user reverted to checkpoint ${arg}: ${result.filesReverted.join(", ")})`,
+        });
       } else {
         logger.warn(result.error ?? `Failed to revert to ${arg}.`);
       }
@@ -391,18 +505,28 @@ async function handleInput(
   }
 
   state.messageIndex++;
-  state.messages.push({ index: state.messageIndex, text: trimmed });
   historyManager.beginMessage(state.messageIndex, trimmed);
+  const history = sessionStore.getHistoryText(state.sessionId, MAX_HISTORY_CHARS);
 
   onBusy?.(true);
   try {
-    const { text, transcriptLine, toolRounds } = await runTurn(trimmed, state.history);
+    const { text, toolRounds } = await runTurn(trimmed, history);
     if (text) {
       logger.info("\n" + text + "\n");
     } else if (toolRounds > 0) {
       logger.info("\n✓ Done.\n");
     }
-    state.history = (state.history + "\n" + transcriptLine).slice(-MAX_HISTORY_CHARS);
+    sessionStore.appendEntry(state.sessionId, {
+      messageIndex: state.messageIndex,
+      role: "user",
+      content: trimmed,
+    });
+    sessionStore.appendEntry(state.sessionId, {
+      messageIndex: state.messageIndex,
+      role: "assistant",
+      content: text,
+      toolRounds,
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.error(msg);
@@ -455,7 +579,7 @@ function getStatus(): TuiStatus {
   return { mode: "Build", model, provider, cwd: shortCwd, branch };
 }
 
-async function startTuiRepl(): Promise<void> {
+async function startTuiRepl(resumeSessionId?: string): Promise<void> {
   const tui = new Tui();
   setActiveTui(tui);
   let exiting = false;
@@ -473,7 +597,7 @@ async function startTuiRepl(): Promise<void> {
   if (!MODEL_ID && !getActiveConfiguredModel()) {
     tui.print("⚠ No model configured. Run /configure-model to add an LLM provider and model.");
   }
-  const state = newState();
+  const state = newState(resumeSessionId);
 
   try {
     while (!exiting) {
@@ -486,11 +610,12 @@ async function startTuiRepl(): Promise<void> {
     tui.destroy();
     setActiveTui(null);
     process.off("SIGINT", exit);
+    sessionStore.close();
     await lspManager.shutdownAll();
   }
 }
 
-async function startPlainRepl(): Promise<void> {
+async function startPlainRepl(resumeSessionId?: string): Promise<void> {
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -515,7 +640,7 @@ async function startPlainRepl(): Promise<void> {
     `Commands: /models, /configure-model, /messages, /history, /undo, /revert <n>, /help\n`,
   );
 
-  const state = newState();
+  const state = newState(resumeSessionId);
   const closed = new Promise<null>((resolve) => rl.once("close", () => resolve(null)));
 
   try {
@@ -545,16 +670,17 @@ async function startPlainRepl(): Promise<void> {
     process.off("SIGINT", onSigint);
     usePromptInterface(null);
     rl.close();
+    sessionStore.close();
     await lspManager.shutdownAll();
   }
 }
 
-export async function startRepl(): Promise<void> {
+export async function startRepl(options?: { resumeSessionId?: string }): Promise<void> {
   resetSession();
   await initActiveModel();
   if (process.stdin.isTTY && process.stdout.isTTY) {
-    await startTuiRepl();
+    await startTuiRepl(options?.resumeSessionId);
   } else {
-    await startPlainRepl();
+    await startPlainRepl(options?.resumeSessionId);
   }
 }

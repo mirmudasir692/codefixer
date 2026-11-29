@@ -8,3 +8,4 @@ export * from "./git.js";
 export * from "./lsp.js";
 export * from "./memory.js";
 export * from "./repomap.js";
+export * from "./session.js";
