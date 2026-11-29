@@ -30,6 +30,7 @@ import { logger, usePromptInterface, promptInput, getVersion } from "./utils/ind
 import { Tui, setActiveTui, getActiveTui } from "./ui/tui.js";
 import { lspManager } from "./lsp/index.js";
 import { mcpManager } from "./mcp/index.js";
+import { browserManager } from "./browser/index.js";
 import { registerDirectMcpTools } from "./tools/mcp.js";
 import { registry } from "./core/registry.js";
 import type { ReplState, TuiStatus } from "./types/index.js";
@@ -687,9 +688,11 @@ async function startTuiRepl(resumeSessionId?: string): Promise<void> {
     exiting = true;
     tui.destroy();
     setActiveTui(null);
-    void Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]).finally(() =>
-      process.exit(0),
-    );
+    void Promise.allSettled([
+      lspManager.shutdownAll(),
+      mcpManager.shutdownAll(),
+      browserManager.shutdownAll(),
+    ]).finally(() => process.exit(0));
   };
   tui.onExit = exit;
   process.on("SIGINT", exit);
@@ -712,7 +715,11 @@ async function startTuiRepl(resumeSessionId?: string): Promise<void> {
     setActiveTui(null);
     process.off("SIGINT", exit);
     sessionStore.close();
-    await Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]);
+    await Promise.allSettled([
+      lspManager.shutdownAll(),
+      mcpManager.shutdownAll(),
+      browserManager.shutdownAll(),
+    ]);
   }
 }
 
@@ -726,9 +733,11 @@ async function startPlainRepl(resumeSessionId?: string): Promise<void> {
   const onSigint = () => {
     logger.info("\nExiting.");
     rl.close();
-    void Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]).finally(() =>
-      process.exit(0),
-    );
+    void Promise.allSettled([
+      lspManager.shutdownAll(),
+      mcpManager.shutdownAll(),
+      browserManager.shutdownAll(),
+    ]).finally(() => process.exit(0));
   };
   process.on("SIGINT", onSigint);
 
@@ -774,7 +783,11 @@ async function startPlainRepl(resumeSessionId?: string): Promise<void> {
     usePromptInterface(null);
     rl.close();
     sessionStore.close();
-    await Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]);
+    await Promise.allSettled([
+      lspManager.shutdownAll(),
+      mcpManager.shutdownAll(),
+      browserManager.shutdownAll(),
+    ]);
   }
 }
 

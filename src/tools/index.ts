@@ -46,6 +46,7 @@ import { hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool
 import { memoryReadTool, memoryWriteTool } from "./memory.js";
 import { repoMapTool } from "./repomap.js";
 import { callMcpToolTool, listMcpToolsTool } from "./mcp.js";
+import { browserConsoleLogsTool, browserOpenTool, browserScreenshotTool } from "./browser.js";
 
 // Core File System
 registry.register("list_directory", listDirectoryTool);
@@ -120,6 +121,9 @@ registry.register("memory_write", memoryWriteTool);
 registry.register("repo_map", repoMapTool);
 registry.register("list_mcp_tools", listMcpToolsTool);
 registry.register("call_mcp_tool", callMcpToolTool);
+registry.register("browser_open", browserOpenTool);
+registry.register("browser_screenshot", browserScreenshotTool);
+registry.register("browser_console_logs", browserConsoleLogsTool);
 
 export const toolsByName = registry.getMap();
 export const allTools: CallTools = registry.getAll();
@@ -180,4 +184,7 @@ export {
   repoMapTool,
   listMcpToolsTool,
   callMcpToolTool,
+  browserOpenTool,
+  browserScreenshotTool,
+  browserConsoleLogsTool,
 };
