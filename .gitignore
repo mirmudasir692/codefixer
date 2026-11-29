@@ -1,6 +1,9 @@
 # Dependencies
 node_modules/
 
+# Build output — rebuilt on install/build
+dist/
+
 # Packed tarballs from `npm pack`
 *.tgz
 
