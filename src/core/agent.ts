@@ -1,6 +1,8 @@
 import { llm } from "mirascope";
 import { createCodemodeTools } from "../codemode/index.js";
 import { detectGithubRepoContext } from "../tools/github.js";
+import { registerDirectMcpTools } from "../tools/mcp.js";
+import { mcpManager } from "../mcp/index.js";
 import { registry } from "./registry.js";
 import type { ConfiguredModel, ToolRegistryService } from "../types/index.js";
 import {
@@ -104,6 +106,9 @@ export function createCodeAgent(
   const githubRule = githubContext
     ? `\n   - For local git history, status, or diffs (e.g. "last git commit", "git log", "git status"), use run_shell with \`git\` commands (e.g. \`git log -n 1\`). Use GitHub tools only for remote GitHub data (PRs, issues, remote commits, reviews).\n   - This project's GitHub repository is ${githubContext.owner}/${githubContext.repo}. GitHub tools default owner and repo to it, so omit them unless the user names another repository.${branchRule}\n   - For the latest remote GitHub commit: call listCommits({ perPage: 1 }), then getCommit({ ref: <sha from that result> }) for changed files.`
     : "";
+  const mcpRule = mcpManager.hasConnectedServers()
+    ? "\n   - External MCP servers are connected. Call `list_mcp_tools({})` to discover available external tools (or `list_mcp_tools({ server, query })` for full schemas), then call `call_mcp_tool({ server, tool, args })` to invoke them."
+    : "";
 
   return llm.defineCall<{
     history: string;
@@ -150,7 +155,7 @@ CRITICAL RULES:
    - Read a file once; do not repeatedly read the same file.
    - Use strict JSON arguments for tool calls.
    - When the user asks an informational question, answer in plain text after gathering context with \`codemode\`.
-   - Never invent placeholder arguments such as "user", "repo", or "master" for owner, repo, dates, or IDs.${githubRule}
+   - Never invent placeholder arguments such as "user", "repo", or "master" for owner, repo, dates, or IDs.${githubRule}${mcpRule}
    - If you are unsure of a tool's arguments, call \`codemode.describe(name)\` or \`codemode.searchTools(query)\` first.
    - If a tool returns ok: false, do not repeat the same call. Fix the arguments, or if it is an authentication or configuration error, stop and tell the user exactly how to fix it.
    - When code changes are complete and verified, call finish with a concise summary.
@@ -166,4 +171,16 @@ export function setModel(newModel: string): string {
   MODEL_ID = formatted;
   codeAgent = createCodeAgent(formatted);
   return formatted;
+}
+
+export function rebuildCodeAgent(): void {
+  if (!MODEL_ID) return;
+  codeAgent = createCodeAgent(MODEL_ID);
+}
+
+export function initMcpInBackground(): Promise<void> {
+  return mcpManager.startBackgroundInit({}, () => {
+    registerDirectMcpTools(registry, mcpManager);
+    rebuildCodeAgent();
+  });
 }

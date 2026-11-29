@@ -9,3 +9,4 @@ export * from "./lsp.js";
 export * from "./memory.js";
 export * from "./repomap.js";
 export * from "./session.js";
+export * from "./mcp.js";

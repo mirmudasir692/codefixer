@@ -12,6 +12,10 @@ export class ToolRegistry implements ToolRegistryService {
     this.tools.set(name, tool);
   }
 
+  public unregister(name: string): boolean {
+    return this.tools.delete(name);
+  }
+
   public get(name: string): RegisteredTool | undefined {
     return this.tools.get(name);
   }

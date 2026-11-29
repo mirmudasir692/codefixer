@@ -45,6 +45,7 @@ import { githubTools } from "./github.js";
 import { hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool } from "./lsp.js";
 import { memoryReadTool, memoryWriteTool } from "./memory.js";
 import { repoMapTool } from "./repomap.js";
+import { callMcpToolTool, listMcpToolsTool } from "./mcp.js";
 
 // Core File System
 registry.register("list_directory", listDirectoryTool);
@@ -117,6 +118,8 @@ registry.register("format_file", formatFileTool);
 registry.register("memory_read", memoryReadTool);
 registry.register("memory_write", memoryWriteTool);
 registry.register("repo_map", repoMapTool);
+registry.register("list_mcp_tools", listMcpToolsTool);
+registry.register("call_mcp_tool", callMcpToolTool);
 
 export const toolsByName = registry.getMap();
 export const allTools: CallTools = registry.getAll();
@@ -175,4 +178,6 @@ export {
   memoryReadTool,
   memoryWriteTool,
   repoMapTool,
+  listMcpToolsTool,
+  callMcpToolTool,
 };

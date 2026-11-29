@@ -343,6 +343,38 @@ npm run build
 
 ---
 
+## MCP (Model Context Protocol) Bridge
+
+Codefixer can connect to external MCP servers (Playwright, Postgres, GitHub, Jira, etc.) via stdio or Streamable HTTP/SSE without hardcoding integrations.
+
+Configure servers globally in `~/.codefixer/mcp.json` or per-project in `.codefixer/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"]
+    },
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" }
+    }
+  },
+  "settings": {
+    "connectTimeoutMs": 15000,
+    "callTimeoutMs": 60000,
+    "maxOutputChars": 20000
+  }
+}
+```
+
+- **Discovery & Invocation:** `list_mcp_tools` and `call_mcp_tool` are exposed by default; set `"expose": "direct"` on a server to register its tools directly as `mcp__<server>__<tool>` in `codemode`.
+- **Safety:** Project `.codefixer/mcp.json` files require one-time SHA-256 trust confirmation; non-read-only MCP tool calls prompt for approval unless listed in `autoApprove`.
+- **REPL Commands:** `/mcp`, `/mcp tools [server]`, `/mcp reconnect <server>`, `/mcp disable <server>`.
+
+---
+
 ## License
 
 ISC License. See package configuration for details.

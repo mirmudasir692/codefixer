@@ -14,6 +14,7 @@ import { githubTools } from "./github.js";
 import { hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool } from "./lsp.js";
 import { memoryReadTool, memoryWriteTool } from "./memory.js";
 import { repoMapTool } from "./repomap.js";
+import { callMcpToolTool, listMcpToolsTool } from "./mcp.js";
 // Core File System
 registry.register("list_directory", listDirectoryTool);
 registry.register("read_file", readFileTool);
@@ -77,6 +78,8 @@ registry.register("format_file", formatFileTool);
 registry.register("memory_read", memoryReadTool);
 registry.register("memory_write", memoryWriteTool);
 registry.register("repo_map", repoMapTool);
+registry.register("list_mcp_tools", listMcpToolsTool);
+registry.register("call_mcp_tool", callMcpToolTool);
 export const toolsByName = registry.getMap();
 export const allTools = registry.getAll();
-export { listDirectoryTool, readFileTool, writeFileTool, editFileTool, insertFileTool, replaceLinesTool, deleteFileTool, runShellTool, finishTool, grepTool, globTool, fileOutlineTool, fileInfoTool, moveFileTool, copyFileTool, applyPatchTool, multiEditTool, undoEditTool, readManyFilesTool, treeTool, diffFilesTool, semanticSearchTool, listDefinitionsTool, findReferencesTool, getDiagnosticsTool, todoWriteTool, todoReadTool, scratchpadTool, runShellBackgroundTool, killProcessTool, listProcessesTool, runTestsTool, webFetchTool, webSearchTool, httpRequestTool, askUserTool, notifyUserTool, envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool, delegateTaskTool, scheduleTaskTool, editNotebookTool, githubTools, hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool, memoryReadTool, memoryWriteTool, repoMapTool, };
+export { listDirectoryTool, readFileTool, writeFileTool, editFileTool, insertFileTool, replaceLinesTool, deleteFileTool, runShellTool, finishTool, grepTool, globTool, fileOutlineTool, fileInfoTool, moveFileTool, copyFileTool, applyPatchTool, multiEditTool, undoEditTool, readManyFilesTool, treeTool, diffFilesTool, semanticSearchTool, listDefinitionsTool, findReferencesTool, getDiagnosticsTool, todoWriteTool, todoReadTool, scratchpadTool, runShellBackgroundTool, killProcessTool, listProcessesTool, runTestsTool, webFetchTool, webSearchTool, httpRequestTool, askUserTool, notifyUserTool, envInfoTool, getEnvTool, setEnvTool, installPackageTool, executeSqlTool, delegateTaskTool, scheduleTaskTool, editNotebookTool, githubTools, hoverInfoTool, goToImplementationTool, renameSymbolTool, formatFileTool, memoryReadTool, memoryWriteTool, repoMapTool, listMcpToolsTool, callMcpToolTool, };

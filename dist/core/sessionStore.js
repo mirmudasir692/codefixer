@@ -83,9 +83,7 @@ export class SessionStore {
     }
     getSession(sessionId) {
         const db = this.ensureDb();
-        const exact = db
-            .prepare(`SELECT * FROM sessions WHERE id = ?`)
-            .get(sessionId);
+        const exact = db.prepare(`SELECT * FROM sessions WHERE id = ?`).get(sessionId);
         if (exact)
             return mapSessionRow(exact);
         const byPrefix = db

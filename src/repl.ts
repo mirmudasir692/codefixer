@@ -9,6 +9,8 @@ import {
   getActiveConfiguredModel,
   getActiveConfiguredModelName,
   initActiveModel,
+  initMcpInBackground,
+  rebuildCodeAgent,
 } from "./agent.js";
 import {
   loadConfiguredModels,
@@ -27,6 +29,9 @@ import { sessionStore } from "./core/sessionStore.js";
 import { logger, usePromptInterface, promptInput, getVersion } from "./utils/index.js";
 import { Tui, setActiveTui, getActiveTui } from "./ui/tui.js";
 import { lspManager } from "./lsp/index.js";
+import { mcpManager } from "./mcp/index.js";
+import { registerDirectMcpTools } from "./tools/mcp.js";
+import { registry } from "./core/registry.js";
 import type { ReplState, TuiStatus } from "./types/index.js";
 
 const MAX_HISTORY_CHARS = 8000;
@@ -87,6 +92,7 @@ async function handleInput(
     logger.info("  /revert <id>         Revert to a specific checkpoint ID");
     logger.info("  /revert file <path>  Revert a specific file to its previous state");
     logger.info("  /memory              List, add, remove, or clear project memory");
+    logger.info("  /mcp                 List MCP servers, tools, or reconnect/disable servers");
     logger.info("  exit / quit          Exit the REPL\n");
     return false;
   }
@@ -497,6 +503,82 @@ async function handleInput(
     return false;
   }
 
+  if (trimmed === "/mcp" || trimmed.startsWith("/mcp ")) {
+    await mcpManager.whenReady();
+    const rest = trimmed.slice("/mcp".length).trim();
+    const [subcommand, ...args] = rest ? rest.split(/\s+/) : [];
+
+    if (!subcommand) {
+      const statuses = mcpManager.getStatuses();
+      if (statuses.length === 0) {
+        logger.info(
+          "\nNo MCP servers configured. Add servers to ~/.codefixer/mcp.json or .codefixer/mcp.json.\n",
+        );
+        return false;
+      }
+      logger.info("\nMCP Servers:");
+      for (const s of statuses) {
+        const errSuffix = s.error ? ` — ${s.error}` : "";
+        logger.info(
+          `  ${s.name} [${s.transport}, ${s.source}, ${s.expose}] ${s.state} (${s.toolCount} tools)${errSuffix}`,
+        );
+      }
+      logger.info("");
+      return false;
+    }
+
+    if (subcommand === "tools") {
+      const serverName = args[0];
+      const tools = mcpManager.listTools(serverName ? { server: serverName } : {});
+      if (tools.length === 0) {
+        logger.info(
+          serverName
+            ? `\nNo tools found for MCP server "${serverName}".\n`
+            : "\nNo MCP tools available.\n",
+        );
+        return false;
+      }
+      logger.info("\nMCP Tools:");
+      for (const t of tools) {
+        const desc = t.description.split(/\r?\n/)[0] ?? "";
+        logger.info(`  ${t.server}.${t.name}${desc ? ` — ${desc}` : ""}`);
+      }
+      logger.info("");
+      return false;
+    }
+
+    if (subcommand === "reconnect" && args[0]) {
+      try {
+        const status = await mcpManager.reconnect(args[0]);
+        registerDirectMcpTools(registry, mcpManager);
+        rebuildCodeAgent();
+        logger.info(
+          `\nMCP "${status.name}": ${status.state} (${status.toolCount} tools)${status.error ? ` — ${status.error}` : ""}\n`,
+        );
+      } catch (err: unknown) {
+        logger.warn(`\n${err instanceof Error ? err.message : String(err)}\n`);
+      }
+      return false;
+    }
+
+    if (subcommand === "disable" && args[0]) {
+      try {
+        const status = await mcpManager.disable(args[0]);
+        registerDirectMcpTools(registry, mcpManager);
+        rebuildCodeAgent();
+        logger.info(`\nMCP "${status.name}": ${status.state}\n`);
+      } catch (err: unknown) {
+        logger.warn(`\n${err instanceof Error ? err.message : String(err)}\n`);
+      }
+      return false;
+    }
+
+    logger.info(
+      "\nUsage: /mcp | /mcp tools [server] | /mcp reconnect <server> | /mcp disable <server>\n",
+    );
+    return false;
+  }
+
   if (!codeAgent && !getActiveConfiguredModel() && !MODEL_ID) {
     logger.warn(
       "\n⚠ No model configured. Please run /configure-model to add an LLM provider and model.\n",
@@ -588,7 +670,9 @@ async function startTuiRepl(resumeSessionId?: string): Promise<void> {
     exiting = true;
     tui.destroy();
     setActiveTui(null);
-    void lspManager.shutdownAll().finally(() => process.exit(0));
+    void Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]).finally(() =>
+      process.exit(0),
+    );
   };
   tui.onExit = exit;
   process.on("SIGINT", exit);
@@ -611,7 +695,7 @@ async function startTuiRepl(resumeSessionId?: string): Promise<void> {
     setActiveTui(null);
     process.off("SIGINT", exit);
     sessionStore.close();
-    await lspManager.shutdownAll();
+    await Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]);
   }
 }
 
@@ -625,7 +709,9 @@ async function startPlainRepl(resumeSessionId?: string): Promise<void> {
   const onSigint = () => {
     logger.info("\nExiting.");
     rl.close();
-    void lspManager.shutdownAll().finally(() => process.exit(0));
+    void Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]).finally(() =>
+      process.exit(0),
+    );
   };
   process.on("SIGINT", onSigint);
 
@@ -671,13 +757,14 @@ async function startPlainRepl(resumeSessionId?: string): Promise<void> {
     usePromptInterface(null);
     rl.close();
     sessionStore.close();
-    await lspManager.shutdownAll();
+    await Promise.allSettled([lspManager.shutdownAll(), mcpManager.shutdownAll()]);
   }
 }
 
 export async function startRepl(options?: { resumeSessionId?: string }): Promise<void> {
   resetSession();
   await initActiveModel();
+  void initMcpInBackground();
   if (process.stdin.isTTY && process.stdout.isTTY) {
     await startTuiRepl(options?.resumeSessionId);
   } else {

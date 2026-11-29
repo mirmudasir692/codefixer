@@ -28,6 +28,7 @@ export type RegisteredTool =
 
 export interface ToolRegistryService {
   register(name: string, tool: RegisteredTool): void;
+  unregister?(name: string): boolean;
   get(name: string): RegisteredTool | undefined;
   getNames(): string[];
   getAll<T extends RegisteredTool = MirascopeTool>(): T[];

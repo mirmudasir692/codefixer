@@ -3,6 +3,9 @@ export class ToolRegistry {
     register(name, tool) {
         this.tools.set(name, tool);
     }
+    unregister(name) {
+        return this.tools.delete(name);
+    }
     get(name) {
         return this.tools.get(name);
     }
