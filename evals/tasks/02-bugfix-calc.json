@@ -7,5 +7,5 @@
   "verifyCommand": "npm test",
   "forbiddenFiles": ["test/calc.test.mjs"],
   "maxRounds": 10,
-  "timeoutMs": 60000
+  "timeoutMs": 180000
 }

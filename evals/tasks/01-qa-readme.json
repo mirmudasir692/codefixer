@@ -7,5 +7,5 @@
   "expectTextPattern": "math|add|subtract",
   "forbiddenFiles": ["README.md", "src/calc.mjs", "test/calc.test.mjs"],
   "maxRounds": 6,
-  "timeoutMs": 60000
+  "timeoutMs": 180000
 }

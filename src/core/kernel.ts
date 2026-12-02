@@ -58,10 +58,17 @@ function composePromptHistory(
 export async function runTurn(
   userInput: string,
   history: string,
-  options?: { maxRounds?: number },
+  options?: { maxRounds?: number; signal?: AbortSignal },
 ): Promise<TurnResult> {
   const turnStartMs = Date.now();
   const maxRounds = options?.maxRounds ?? MAX_TOOL_ROUNDS;
+  const signal = options?.signal;
+  const throwIfAborted = (): void => {
+    if (signal?.aborted) {
+      throw new Error("Turn aborted");
+    }
+  };
+  throwIfAborted();
   let currentProjectContext = await buildProjectContext({ modelName: MODEL_ID });
   let currentHistory = history;
   let attachments = "";
@@ -274,6 +281,7 @@ export async function runTurn(
     }, fn);
 
   while (true) {
+    throwIfAborted();
     if (response.toolCalls && response.toolCalls.length > 0) {
       if (++rounds > maxRounds) {
         stopReason = "round-limit";

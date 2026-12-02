@@ -87,4 +87,5 @@ export interface EvalRunOptions {
   comparePath?: string;
   outputDir?: string;
   mock?: boolean;
+  timeoutMs?: number;
 }

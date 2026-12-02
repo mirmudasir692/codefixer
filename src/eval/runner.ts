@@ -37,7 +37,7 @@ import {
 } from "../utils/index.js";
 
 const execAsync = promisify(exec);
-const DEFAULT_TIMEOUT_MS = 90_000;
+const DEFAULT_TIMEOUT_MS = 180_000;
 
 export interface EvalRunnerDeps {
   executeTurn: (
@@ -45,6 +45,7 @@ export interface EvalRunnerDeps {
     task: EvalTask,
     workspaceDir: string,
     model: string,
+    signal: AbortSignal,
   ) => Promise<TurnResult>;
   selectModel: (modelName: string) => Promise<void>;
   verifyCommand: (
@@ -136,19 +137,20 @@ async function mockExecuteTurn(
 }
 
 async function runWithTimeout<T>(
-  promise: Promise<T>,
+  fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   label: string,
 ): Promise<T> {
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      promise,
+      fn(controller.signal),
       new Promise<T>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
-          timeoutMs,
-        );
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -170,7 +172,8 @@ export async function runEvalSuite(
     deps?.executeTurn ??
     (options.mock
       ? (prompt, task, workspaceDir) => mockExecuteTurn(prompt, task, workspaceDir)
-      : (prompt, task) => runTurn(prompt, "", { maxRounds: task.maxRounds }));
+      : (prompt, task, _workspaceDir, _model, signal) =>
+          runTurn(prompt, "", { maxRounds: task.maxRounds, signal }));
 
   const selectModel: EvalRunnerDeps["selectModel"] =
     deps?.selectModel ?? (options.mock ? async () => {} : defaultSelectModel);
@@ -192,9 +195,9 @@ export async function runEvalSuite(
 
         try {
           process.chdir(workspaceDir);
-          const timeoutMs = task.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+          const timeoutMs = options.timeoutMs ?? task.timeoutMs ?? DEFAULT_TIMEOUT_MS;
           const turnResult = await runWithTimeout(
-            executeTurn(task.prompt, task, workspaceDir, model),
+            (signal) => executeTurn(task.prompt, task, workspaceDir, model, signal),
             timeoutMs,
             `Task ${task.id}`,
           );
@@ -326,6 +329,7 @@ export function parseEvalCliArgs(argv: string[]): EvalRunOptions {
   let comparePath: string | undefined;
   let outputDir = ".codefixer/evals";
   let mock = false;
+  let timeoutMs: number | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -345,6 +349,9 @@ export function parseEvalCliArgs(argv: string[]): EvalRunOptions {
       comparePath = argv[++i];
     } else if (arg === "--output-dir" && argv[i + 1]) {
       outputDir = argv[++i];
+    } else if (arg === "--timeout" && argv[i + 1]) {
+      const parsed = Number(argv[++i]);
+      if (Number.isFinite(parsed) && parsed > 0) timeoutMs = parsed;
     } else if (arg === "--mock") {
       mock = true;
     }
@@ -357,6 +364,7 @@ export function parseEvalCliArgs(argv: string[]): EvalRunOptions {
     comparePath,
     outputDir,
     mock,
+    timeoutMs,
   };
 }
 

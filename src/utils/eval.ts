@@ -135,7 +135,7 @@ export function computeToolAccuracy(results: EvalTaskResult[]): {
     }
   }
 
-  const toolAccuracy = totalToolCalls > 0 ? successfulCalls / totalToolCalls : 1;
+  const toolAccuracy = totalToolCalls > 0 ? successfulCalls / totalToolCalls : 0;
   return {
     toolAccuracy,
     totalToolCalls,
