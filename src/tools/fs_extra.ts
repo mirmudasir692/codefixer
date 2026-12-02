@@ -1,10 +1,17 @@
 import { llm } from "mirascope";
 import { z } from "zod";
+import type { JsonValue } from "../types/index.js";
 import { readFile, writeFile, rename, cp, readdir, stat, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import { assertInsideProject, errorMessage, numberLines } from "../utils/index.js";
+import {
+  assertInsideProject,
+  buildDiff,
+  errorMessage,
+  numberLines,
+  requestApproval,
+} from "../utils/index.js";
 import { historyManager } from "../core/history.js";
 import { markWritten } from "../core/session.js";
 
@@ -20,7 +27,7 @@ export const moveFileTool = llm.defineTool({
     destination: z.string().describe("Destination path relative to project root"),
     overwrite: z.boolean().default(false).describe("Whether to overwrite destination if it exists"),
   }),
-  tool: async ({ source, destination, overwrite }) => {
+  tool: async ({ source, destination, overwrite }): Promise<JsonValue> => {
     try {
       const resolvedSrc = assertInsideProject(source);
       const resolvedDest = assertInsideProject(destination);
@@ -37,6 +44,25 @@ export const moveFileTool = llm.defineTool({
           source,
           destination,
           error: `Destination "${destination}" already exists. Set overwrite: true to replace.`,
+        };
+      }
+
+      const approval = await requestApproval({
+        tool: "move_file",
+        risk: destExists ? "destructive" : "write",
+        title: `Move ${source} to ${destination}`,
+        target: source,
+        details: [destExists ? "Destination will be overwritten." : "Destination does not exist."],
+        deniedMessage: "User denied move permission.",
+      });
+
+      if (!approval.allowed) {
+        return {
+          ok: false,
+          denied: true,
+          source,
+          destination,
+          error: approval.reason,
         };
       }
 
@@ -75,7 +101,7 @@ export const copyFileTool = llm.defineTool({
     destination: z.string().describe("Destination path relative to project root"),
     overwrite: z.boolean().default(true).describe("Whether to overwrite destination if it exists"),
   }),
-  tool: async ({ source, destination, overwrite }) => {
+  tool: async ({ source, destination, overwrite }): Promise<JsonValue> => {
     try {
       const resolvedSrc = assertInsideProject(source);
       const resolvedDest = assertInsideProject(destination);
@@ -92,6 +118,25 @@ export const copyFileTool = llm.defineTool({
           source,
           destination,
           error: `Destination "${destination}" already exists. Set overwrite: true to replace.`,
+        };
+      }
+
+      const approval = await requestApproval({
+        tool: "copy_file",
+        risk: destExists ? "destructive" : "write",
+        title: `Copy ${source} to ${destination}`,
+        target: destination,
+        details: [destExists ? "Destination will be overwritten." : "Destination does not exist."],
+        deniedMessage: "User denied copy permission.",
+      });
+
+      if (!approval.allowed) {
+        return {
+          ok: false,
+          denied: true,
+          source,
+          destination,
+          error: approval.reason,
         };
       }
 
@@ -144,7 +189,7 @@ export const multiEditTool = llm.defineTool({
       )
       .describe("Ordered list of text replacements to apply"),
   }),
-  tool: async ({ path: filePath, edits }) => {
+  tool: async ({ path: filePath, edits }): Promise<JsonValue> => {
     try {
       const resolved = assertInsideProject(filePath);
       const original = await readFile(resolved, "utf-8");
@@ -188,6 +233,30 @@ export const multiEditTool = llm.defineTool({
         };
       }
 
+      const approval = await requestApproval({
+        tool: "multi_edit",
+        risk: "write",
+        title: `Apply ${edits.length} edit(s) to ${filePath}`,
+        target: filePath,
+        details: [`${edits.length} replacement(s)`],
+        preview: buildDiff(filePath, original, current),
+        deniedMessage: "User denied edit permission.",
+      });
+
+      if (!approval.allowed) {
+        return {
+          ok: false,
+          denied: true,
+          path: filePath,
+          appliedEdits: 0,
+          totalEdits: edits.length,
+          failedIndex: null,
+          modified: false,
+          message: null,
+          error: approval.reason,
+        };
+      }
+
       await historyManager.snapshot(filePath, `multi_edit: ${edits.length} edits on ${filePath}`);
       await writeFile(resolved, current, "utf-8");
       markWritten(filePath);
@@ -225,7 +294,7 @@ export const applyPatchTool = llm.defineTool({
     path: z.string().describe("File path relative to project root"),
     patch: z.string().describe("Unified diff text to apply"),
   }),
-  tool: async ({ path: filePath, patch }) => {
+  tool: async ({ path: filePath, patch }): Promise<JsonValue> => {
     try {
       const resolved = assertInsideProject(filePath);
       const original = await readFile(resolved, "utf-8");
@@ -270,6 +339,27 @@ export const applyPatchTool = llm.defineTool({
       }
 
       const updated = resultLines.join("\n");
+
+      const approval = await requestApproval({
+        tool: "apply_patch",
+        risk: "write",
+        title: `Apply patch to ${filePath}`,
+        target: filePath,
+        details: [`${patch.split(/\r?\n/).length} patch line(s)`],
+        preview: buildDiff(filePath, original, updated),
+        deniedMessage: "User denied patch permission.",
+      });
+
+      if (!approval.allowed) {
+        return {
+          ok: false,
+          denied: true,
+          path: filePath,
+          linesChanged: 0,
+          error: approval.reason,
+        };
+      }
+
       await historyManager.snapshot(filePath, `apply_patch on ${filePath}`);
       await writeFile(resolved, updated, "utf-8");
       markWritten(filePath);
@@ -303,8 +393,28 @@ export const undoEditTool = llm.defineTool({
         "Optional specific file to revert. If omitted, reverts the most recent checkpoint.",
       ),
   }),
-  tool: async ({ path: filePath }) => {
+  tool: async ({ path: filePath }): Promise<JsonValue> => {
     try {
+      const approval = await requestApproval({
+        tool: "undo_edit",
+        risk: "write",
+        title: filePath ? `Revert ${filePath}` : "Revert last edit",
+        target: filePath,
+        details: ["Restores a previous checkpoint."],
+        deniedMessage: "User denied revert permission.",
+      });
+
+      if (!approval.allowed) {
+        return {
+          ok: false,
+          denied: true,
+          path: filePath ?? null,
+          filesReverted: [],
+          checkpointId: null,
+          error: approval.reason,
+        };
+      }
+
       if (filePath) {
         const res = await historyManager.revertFile(filePath);
         return {

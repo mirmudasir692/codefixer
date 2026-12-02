@@ -1,9 +1,16 @@
 import { llm } from "mirascope";
 import { z } from "zod";
+import type { JsonValue } from "../types/index.js";
 import { spawn, exec } from "node:child_process";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
-import { assertInsideProject, confirm, errorMessage, truncate } from "../utils/index.js";
+import {
+  assertInsideProject,
+  errorMessage,
+  isDestructiveCommand,
+  requestApproval,
+  truncate,
+} from "../utils/index.js";
 
 const execAsync = promisify(exec);
 
@@ -29,7 +36,7 @@ export const runShellBackgroundTool = llm.defineTool({
     command: z.string().describe("Shell command to run in background"),
     cwd: z.string().default(".").describe("Working directory relative to project root"),
   }),
-  tool: async ({ command, cwd }) => {
+  tool: async ({ command, cwd }): Promise<JsonValue> => {
     try {
       assertInsideProject(cwd);
     } catch (err: unknown) {
@@ -43,17 +50,24 @@ export const runShellBackgroundTool = llm.defineTool({
       };
     }
 
-    const approved = await confirm(
-      `\n[run_shell_background] ${command} (cwd: ${cwd})\nAllow background start? [y/N] `,
-    );
-    if (!approved) {
+    const approval = await requestApproval({
+      tool: "run_shell_background",
+      risk: isDestructiveCommand(command) ? "destructive" : "exec",
+      title: "Start background command",
+      target: cwd,
+      details: [`$ ${command}`, `cwd: ${cwd}`],
+      deniedMessage: "User denied background shell execution.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         processId: null,
         pid: null,
         command,
         status: "denied",
-        error: "User denied background shell execution.",
+        error: approval.reason,
       };
     }
 
@@ -133,7 +147,7 @@ export const killProcessTool = llm.defineTool({
       .describe("Process ID returned by run_shell_background (e.g. 'proc_1234')"),
     signal: z.enum(["SIGTERM", "SIGKILL", "SIGINT"]).default("SIGTERM").describe("Signal to send"),
   }),
-  tool: async ({ processId, signal }) => {
+  tool: async ({ processId, signal }): Promise<JsonValue> => {
     const proc = activeProcesses.get(processId);
     if (!proc) {
       return {
@@ -142,6 +156,26 @@ export const killProcessTool = llm.defineTool({
         killed: false,
         command: null,
         error: `Process "${processId}" not found. Use list_processes to see active processes.`,
+      };
+    }
+
+    const approval = await requestApproval({
+      tool: "kill_process",
+      risk: "destructive",
+      title: `Kill process ${processId}`,
+      target: processId,
+      details: [`pid: ${proc.pid ?? "unknown"}`, `command: ${proc.command}`, `signal: ${signal}`],
+      deniedMessage: "User denied kill permission.",
+    });
+
+    if (!approval.allowed) {
+      return {
+        ok: false,
+        denied: true,
+        processId,
+        killed: false,
+        command: proc.command,
+        error: approval.reason,
       };
     }
 
@@ -210,18 +244,27 @@ export const runTestsTool = llm.defineTool({
     command: z.string().default("npm test").describe("Test command to execute"),
     timeoutSeconds: z.number().int().default(60).describe("Timeout in seconds"),
   }),
-  tool: async ({ command, timeoutSeconds }) => {
-    const approved = await confirm(`\n[run_tests] Run "${command}"?\nAllow? [y/N] `);
-    if (!approved) {
+  tool: async ({ command, timeoutSeconds }): Promise<JsonValue> => {
+    const approval = await requestApproval({
+      tool: "run_tests",
+      risk: "exec",
+      title: "Run tests",
+      target: process.cwd(),
+      details: [`$ ${command}`, `timeout: ${timeoutSeconds}s`],
+      deniedMessage: "User denied test execution permission.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         passed: false,
         command,
         durationMs: 0,
         stdout: "",
         stderr: "",
         exitCode: null,
-        error: "User denied test execution permission.",
+        error: approval.reason,
       };
     }
 

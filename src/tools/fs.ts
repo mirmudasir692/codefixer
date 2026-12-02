@@ -1,14 +1,14 @@
 import { llm } from "mirascope";
 import { z } from "zod";
+import type { JsonValue } from "../types/index.js";
 import { readFile, readdir, writeFile, unlink } from "node:fs/promises";
 import {
   assertInsideProject,
+  buildDiff,
   numberLines,
-  confirm,
-  confirmDestructive,
   errorMessage,
-  logger,
   rejectNumberedContent,
+  requestApproval,
 } from "../utils/index.js";
 import { markRead, markWritten, hasBeenRead } from "../core/session.js";
 import { historyManager } from "../core/history.js";
@@ -115,7 +115,7 @@ export const writeFileTool = llm.defineTool({
     path: z.string().describe("File path"),
     content: z.string().describe("Full file content"),
   }),
-  tool: async ({ path: filePath, content }) => {
+  tool: async ({ path: filePath, content }): Promise<JsonValue> => {
     try {
       assertInsideProject(filePath);
     } catch (err: unknown) {
@@ -171,36 +171,33 @@ export const writeFileTool = llm.defineTool({
       };
     }
 
-    if (exists && existingSize > 200 && content.length < existingSize / 2) {
-      const dropPct = Math.round((1 - content.length / existingSize) * 100);
-      logger.info(
-        `\n⚠⚠⚠  DESTRUCTIVE WRITE DETECTED\n` +
-          `   ${filePath} is ${existingSize} chars on disk.\n` +
-          `   You are about to replace it with ${content.length} chars (${dropPct}% smaller).\n` +
-          `   First 120 chars of NEW content:\n   "${content.slice(0, 120).replace(/\n/g, "\\n")}"\n` +
-          `   Type "yes-really" to confirm, anything else to abort.`,
-      );
-      const confirmed = await confirmDestructive(`> `);
-      if (!confirmed) {
-        return {
-          ok: false,
-          path: filePath,
-          bytesWritten: null,
-          error: `User denied destructive write to ${filePath}. Use edit_file for partial changes.`,
-        };
-      }
-    } else {
-      const approved = await confirm(
-        `\n[write_file] ${filePath} (${content.length} chars). Allow? [y/N] `,
-      );
-      if (!approved) {
-        return {
-          ok: false,
-          path: filePath,
-          bytesWritten: null,
-          error: "User denied write permission.",
-        };
-      }
+    const destructive = exists && existingSize > 200 && content.length < existingSize / 2;
+    const dropPct = destructive ? Math.round((1 - content.length / existingSize) * 100) : 0;
+    const approval = await requestApproval({
+      tool: "write_file",
+      risk: destructive ? "destructive" : "write",
+      title: exists ? `Overwrite ${filePath}` : `Create ${filePath}`,
+      target: filePath,
+      details: destructive
+        ? [
+            `${existingSize} chars on disk will be replaced with ${content.length} chars (${dropPct}% smaller).`,
+            "This will discard most of the existing file.",
+          ]
+        : [`${content.length} chars`],
+      preview: buildDiff(filePath, exists ? existingContent : "", content),
+      deniedMessage: destructive
+        ? `User denied destructive write to ${filePath}. Use edit_file for partial changes.`
+        : "User denied write permission.",
+    });
+
+    if (!approval.allowed) {
+      return {
+        ok: false,
+        denied: true,
+        path: filePath,
+        bytesWritten: null,
+        error: approval.reason,
+      };
     }
 
     try {
@@ -240,7 +237,7 @@ export const editFileTool = llm.defineTool({
       .default(false)
       .describe("If true, replace every occurrence of old_string."),
   }),
-  tool: async ({ path: filePath, old_string, new_string, replace_all }) => {
+  tool: async ({ path: filePath, old_string, new_string, replace_all }): Promise<JsonValue> => {
     try {
       assertInsideProject(filePath);
     } catch (err: unknown) {
@@ -313,16 +310,24 @@ export const editFileTool = llm.defineTool({
       ? content.split(old_string).join(new_string)
       : content.replace(old_string, new_string);
 
-    const approved = await confirm(
-      `\n[edit_file] ${filePath} (${occurrences} replacement(s)). Allow? [y/N] `,
-    );
-    if (!approved) {
+    const approval = await requestApproval({
+      tool: "edit_file",
+      risk: "write",
+      title: `Edit ${filePath}`,
+      target: filePath,
+      details: [`${occurrences} replacement(s)`],
+      preview: buildDiff(filePath, content, newContent),
+      deniedMessage: "User denied edit permission.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         path: filePath,
         occurrences,
         bytesWritten: null,
-        error: "User denied edit permission.",
+        error: approval.reason,
       };
     }
 
@@ -364,7 +369,7 @@ export const insertFileTool = llm.defineTool({
       .describe("Insert after this line number (1-indexed). 0 = insert at top."),
     content: z.string().describe("Text to insert (can be multi-line)"),
   }),
-  tool: async ({ path: filePath, after_line, content }) => {
+  tool: async ({ path: filePath, after_line, content }): Promise<JsonValue> => {
     try {
       assertInsideProject(filePath);
     } catch (err: unknown) {
@@ -423,18 +428,26 @@ export const insertFileTool = llm.defineTool({
     const newLines = content.split("\n");
     const updated = [...lines.slice(0, after_line), ...newLines, ...lines.slice(after_line)];
 
-    const approved = await confirm(
-      `\n[insert_file] ${filePath}: insert ${newLines.length} line(s) after line ${after_line}. Allow? [y/N] `,
-    );
-    if (!approved) {
+    const approval = await requestApproval({
+      tool: "insert_file",
+      risk: "write",
+      title: `Insert into ${filePath}`,
+      target: filePath,
+      details: [`Insert ${newLines.length} line(s) after line ${after_line}`],
+      preview: buildDiff(filePath, raw, updated.join("\n")),
+      deniedMessage: "User denied insert permission.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         path: filePath,
         insertedAtLine: null,
         linesInserted: null,
         newTotalLines: null,
         bytesWritten: null,
-        error: "User denied insert permission.",
+        error: approval.reason,
       };
     }
 
@@ -479,7 +492,7 @@ export const replaceLinesTool = llm.defineTool({
     end_line: z.number().int().min(1).describe("Last line to replace (1-indexed, inclusive)"),
     new_content: z.string().describe("Replacement text (empty string deletes the range)"),
   }),
-  tool: async ({ path: filePath, start_line, end_line, new_content }) => {
+  tool: async ({ path: filePath, start_line, end_line, new_content }): Promise<JsonValue> => {
     try {
       assertInsideProject(filePath);
     } catch (err: unknown) {
@@ -551,18 +564,26 @@ export const replaceLinesTool = llm.defineTool({
     const linesReplaced = end_line - start_line + 1;
     const updated = [...lines.slice(0, start_line - 1), ...newLines, ...lines.slice(end_line)];
 
-    const approved = await confirm(
-      `\n[replace_lines] ${filePath}: replace lines ${start_line}-${end_line} (${linesReplaced} lines). Allow? [y/N] `,
-    );
-    if (!approved) {
+    const approval = await requestApproval({
+      tool: "replace_lines",
+      risk: "write",
+      title: `Replace lines in ${filePath}`,
+      target: filePath,
+      details: [`Replace lines ${start_line}-${end_line} (${linesReplaced} lines)`],
+      preview: buildDiff(filePath, raw, updated.join("\n")),
+      deniedMessage: "User denied replace permission.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         path: filePath,
         replacedLines: null,
         linesReplaced: null,
         newTotalLines: null,
         bytesWritten: null,
-        error: "User denied replace permission.",
+        error: approval.reason,
       };
     }
 
@@ -600,7 +621,7 @@ export const deleteFileTool = llm.defineTool({
   validator: z.object({
     path: z.string().describe("File path to delete"),
   }),
-  tool: async ({ path: filePath }) => {
+  tool: async ({ path: filePath }): Promise<JsonValue> => {
     try {
       assertInsideProject(filePath);
     } catch (err: unknown) {
@@ -611,14 +632,21 @@ export const deleteFileTool = llm.defineTool({
       };
     }
 
-    const approved = await confirm(
-      `\n[delete_file] ${filePath}. This cannot be undone. Allow? [y/N] `,
-    );
-    if (!approved) {
+    const approval = await requestApproval({
+      tool: "delete_file",
+      risk: "destructive",
+      title: `Delete ${filePath}`,
+      target: filePath,
+      details: ["This cannot be undone."],
+      deniedMessage: "User denied delete permission.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         path: filePath,
-        error: "User denied delete permission.",
+        error: approval.reason,
       };
     }
 

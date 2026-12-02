@@ -1,11 +1,19 @@
 import { llm } from "mirascope";
 import { z } from "zod";
+import type { JsonValue } from "../types/index.js";
 import os from "node:os";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import { confirm, errorMessage } from "../utils/index.js";
+import { errorMessage, requestApproval } from "../utils/index.js";
 
 const execAsync = promisify(exec);
+const SECRET_KEY_PATTERN = /(SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|AUTH|_KEY$|^KEY$)/i;
+
+function formatEnvValue(key: string, value: string): string {
+  if (!SECRET_KEY_PATTERN.test(key)) return value;
+  const masked = "*".repeat(Math.min(Math.max(value.length, 1), 8));
+  return `${masked} (${value.length} chars)`;
+}
 
 export const envInfoTool = llm.defineTool({
   name: "env_info",
@@ -95,7 +103,25 @@ export const setEnvTool = llm.defineTool({
     key: z.string().describe("Environment variable name"),
     value: z.string().describe("Value to set"),
   }),
-  tool: async ({ key, value }) => {
+  tool: async ({ key, value }): Promise<JsonValue> => {
+    const approval = await requestApproval({
+      tool: "set_env",
+      risk: "write",
+      title: `Set environment variable ${key}`,
+      details: [`${key}=${formatEnvValue(key, value)}`],
+      deniedMessage: "User denied environment change.",
+    });
+
+    if (!approval.allowed) {
+      return {
+        ok: false,
+        denied: true,
+        key,
+        value: null,
+        error: approval.reason,
+      };
+    }
+
     process.env[key] = value;
     return {
       ok: true,
@@ -118,7 +144,7 @@ export const installPackageTool = llm.defineTool({
       .describe("Package manager to use"),
     dev: z.boolean().default(false).describe("Install as dev dependency"),
   }),
-  tool: async ({ packageName, packageManager, dev }) => {
+  tool: async ({ packageName, packageManager, dev }): Promise<JsonValue> => {
     let cmd = "";
     if (packageManager === "npm") {
       cmd = `npm install ${dev ? "-D " : ""}${packageName}`;
@@ -130,15 +156,23 @@ export const installPackageTool = llm.defineTool({
       cmd = `pip install ${packageName}`;
     }
 
-    const approved = await confirm(`\n[install_package] Run "${cmd}"?\nAllow? [y/N] `);
-    if (!approved) {
+    const approval = await requestApproval({
+      tool: "install_package",
+      risk: "exec",
+      title: "Install package",
+      details: [`$ ${cmd}`],
+      deniedMessage: "User denied package installation.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         packageName,
         command: cmd,
         stdout: "",
         stderr: "",
-        error: "User denied package installation.",
+        error: approval.reason,
       };
     }
 
@@ -176,18 +210,25 @@ export const executeSqlTool = llm.defineTool({
     databasePath: z.string().describe("Path to the SQLite database file relative to project root"),
     query: z.string().describe("SQL query to execute"),
   }),
-  tool: async ({ databasePath, query }) => {
+  tool: async ({ databasePath, query }): Promise<JsonValue> => {
     try {
-      const approved = await confirm(
-        `\n[execute_sql] Run SQL query on ${databasePath}:\n${query}\nAllow? [y/N] `,
-      );
-      if (!approved) {
+      const approval = await requestApproval({
+        tool: "execute_sql",
+        risk: "exec",
+        title: `Run SQL on ${databasePath}`,
+        target: databasePath,
+        details: [query],
+        deniedMessage: "User denied SQL execution.",
+      });
+
+      if (!approval.allowed) {
         return {
           ok: false,
+          denied: true,
           databasePath,
           output: "",
           stderr: null,
-          error: "User denied SQL execution.",
+          error: approval.reason,
         };
       }
 

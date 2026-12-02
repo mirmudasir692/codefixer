@@ -20,6 +20,10 @@ Codefixer inspects your repository, answers complex architectural questions, and
   - [Slash Command Autocomplete](#slash-command-autocomplete)
   - [`@` File & Directory Mentions](#-file--directory-mentions)
 - [CLI Commands Reference](#cli-commands-reference)
+- [Permissions & Safety](#permissions--safety)
+  - [Permission Modes](#permission-modes)
+  - [Permission Config](#permission-config)
+  - [Diff Previews](#diff-previews)
 - [Persistent History Management](#persistent-history-management)
   - [How It Works](#how-it-works)
   - [Rollback Examples](#rollback-examples)
@@ -245,6 +249,49 @@ Type `@` followed by any path characters (e.g. `@src/core/`) to trigger the file
 | `/clear`           | `/clear`                | Clear the current conversation transcript                          |
 | `/help`            | `/help`                 | Print all available interactive commands                           |
 | `exit` / `quit`    | `exit`                  | Exit Codefixer                                                     |
+
+---
+
+## Permissions & Safety
+
+Codefixer asks before tools that can modify your project or run commands. Write, edit, delete, shell, process, environment, SQL, package-install, and GitHub write tools are all gated.
+
+### Permission Modes
+
+Pass one of these flags when starting Codefixer:
+
+| Flag          | Behavior                                                                     |
+| ------------- | ---------------------------------------------------------------------------- |
+| `--read-only` | Denies all writes and command execution; read-only tools still work          |
+| `--yes`, `-y` | Allows writes and execution without prompting; destructive actions still ask |
+| `--yolo`      | Allows everything, including destructive actions                             |
+| _(default)_   | Asks before each gated action                                                |
+
+When no interactive terminal is available, pending requests are denied. Use `--yes`, `--yolo`, or a permission rule to allow them.
+
+### Permission Config
+
+Permissions are loaded from `~/.codefixer/permissions.json` (global) and `.codefixer/permissions.json` (project). Project rules are tighten-only: they can add `ask` or `deny` decisions, but they cannot add an `allow` decision that the global config did not already grant.
+
+```json
+{
+  "default": "ask",
+  "tools": {
+    "run_shell": "ask",
+    "delete_file": "deny"
+  },
+  "paths": [
+    { "glob": "src/**", "tools": ["edit_file", "write_file"], "decision": "allow" },
+    { "glob": "**/*.env", "decision": "deny" }
+  ]
+}
+```
+
+Decisions are `allow`, `ask`, or `deny`. `tools` matches tool names, while `paths` matches the request target (file path, working directory, or process ID) using globs.
+
+### Diff Previews
+
+Before applying `write_file`, `edit_file`, `insert_file`, `replace_lines`, `multi_edit`, or `apply_patch`, Codefixer prints a colored unified diff with added/removed line counts. Large diffs are truncated to keep the prompt readable.
 
 ---
 

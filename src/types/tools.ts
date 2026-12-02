@@ -3,6 +3,9 @@ import type { llm } from "mirascope";
 export type CallTools = NonNullable<Parameters<typeof llm.defineCall>[0]["tools"]>;
 export type MirascopeTool = CallTools[number];
 
+export type JsonValue =
+  null | string | number | boolean | JsonValue[] | { [key: string]: JsonValue };
+
 export type ToolResponse<T = Record<string, unknown>> = {
   ok: boolean;
   error: string | null;

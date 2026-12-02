@@ -1,8 +1,15 @@
 import { llm } from "mirascope";
 import { z } from "zod";
+import type { JsonValue } from "../types/index.js";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
-import { assertInsideProject, truncate, confirm, errorMessage } from "../utils/index.js";
+import {
+  assertInsideProject,
+  truncate,
+  errorMessage,
+  isDestructiveCommand,
+  requestApproval,
+} from "../utils/index.js";
 
 const execAsync = promisify(exec);
 
@@ -13,7 +20,7 @@ export const runShellTool = llm.defineTool({
     command: z.string().describe("Command to run"),
     cwd: z.string().default(".").describe("Working directory"),
   }),
-  tool: async ({ command, cwd }) => {
+  tool: async ({ command, cwd }): Promise<JsonValue> => {
     try {
       assertInsideProject(cwd);
     } catch (err: unknown) {
@@ -27,15 +34,24 @@ export const runShellTool = llm.defineTool({
       };
     }
 
-    const approved = await confirm(`\n[run_shell] ${command} (cwd: ${cwd})\nAllow? [y/N] `);
-    if (!approved) {
+    const approval = await requestApproval({
+      tool: "run_shell",
+      risk: isDestructiveCommand(command) ? "destructive" : "exec",
+      title: "Run shell command",
+      target: cwd,
+      details: [`$ ${command}`, `cwd: ${cwd}`],
+      deniedMessage: "User denied shell permission.",
+    });
+
+    if (!approval.allowed) {
       return {
         ok: false,
+        denied: true,
         command,
         stdout: null,
         stderr: null,
         exitCode: null,
-        error: "User denied shell permission.",
+        error: approval.reason,
       };
     }
 

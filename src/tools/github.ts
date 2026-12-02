@@ -11,7 +11,7 @@ import {
 } from "@github-tools/sdk";
 import type { z } from "zod";
 import type { MirascopeTool } from "../types/index.js";
-import { confirm, errorMessage, formatToolArgs } from "../utils/index.js";
+import { errorMessage, formatToolArgs, requestApproval } from "../utils/index.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -124,11 +124,16 @@ export function createCodefixerGithubTools(
       tool: async (args) => {
         if (requireApproval && isWriteTool) {
           const preview = formatToolArgs((args ?? {}) as Record<string, unknown>);
-          const approved = await confirm(
-            `\n[github:${name}] ${preview || "(no args)"}\nAllow? [y/N] `,
-          );
-          if (!approved) {
-            return { ok: false, error: `User denied permission for GitHub write tool '${name}'.` };
+          const approval = await requestApproval({
+            tool: `github:${name}`,
+            risk: "write",
+            title: `GitHub ${name}`,
+            details: [preview || "(no args)"],
+            deniedMessage: `User denied permission for GitHub write tool '${name}'.`,
+          });
+
+          if (!approval.allowed) {
+            return { ok: false, denied: true, error: approval.reason };
           }
         }
 

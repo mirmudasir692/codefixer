@@ -62,8 +62,14 @@ export function extractToolDescription(tool: RegisteredTool): string | undefined
   return undefined;
 }
 
+export function isToolDenied(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  return (result as { denied?: unknown }).denied === true;
+}
+
 export function extractToolError(result: unknown): string | null {
   if (!result || typeof result !== "object") return null;
+  if (isToolDenied(result)) return null;
   const { ok, error } = result as { ok?: unknown; error?: unknown };
   if (ok !== false) return null;
   return typeof error === "string" && error.length > 0 ? error : "Tool returned ok: false";

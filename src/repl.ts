@@ -26,14 +26,20 @@ import { historyManager } from "./core/history.js";
 import { memoryStore, type MemoryCategory } from "./core/memory.js";
 import { markProjectContextDirty } from "./core/projectContext.js";
 import { sessionStore } from "./core/sessionStore.js";
-import { logger, usePromptInterface, promptInput, getVersion } from "./utils/index.js";
+import {
+  configurePermissions,
+  logger,
+  usePromptInterface,
+  promptInput,
+  getVersion,
+} from "./utils/index.js";
 import { Tui, setActiveTui, getActiveTui } from "./ui/tui.js";
 import { lspManager } from "./lsp/index.js";
 import { mcpManager } from "./mcp/index.js";
 import { browserManager } from "./browser/index.js";
 import { registerDirectMcpTools } from "./tools/mcp.js";
 import { registry } from "./core/registry.js";
-import type { ReplState, TuiStatus } from "./types/index.js";
+import type { PermissionMode, ReplState, TuiStatus } from "./types/index.js";
 
 const MAX_HISTORY_CHARS = 8000;
 
@@ -791,10 +797,20 @@ async function startPlainRepl(resumeSessionId?: string): Promise<void> {
   }
 }
 
-export async function startRepl(options?: { resumeSessionId?: string }): Promise<void> {
+export async function startRepl(options?: {
+  resumeSessionId?: string;
+  permissionMode?: PermissionMode;
+}): Promise<void> {
   resetSession();
+  configurePermissions({ mode: options?.permissionMode ?? "default" });
   await initActiveModel();
   void initMcpInBackground();
+  if (options?.permissionMode === "yolo") {
+    logger.warn("--yolo enabled: all tool approvals are bypassed.");
+  }
+  if (options?.permissionMode === "read-only") {
+    logger.warn("--read-only enabled: file writes and command execution are denied.");
+  }
   if (process.stdin.isTTY && process.stdout.isTTY) {
     await startTuiRepl(options?.resumeSessionId);
   } else {
