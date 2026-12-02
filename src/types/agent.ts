@@ -2,6 +2,7 @@ export interface ConfiguredModel {
   name: string;
   url: string;
   apiKey?: string;
+  numCtx?: number;
   createdAt?: number;
 }
 

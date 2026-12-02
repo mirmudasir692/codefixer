@@ -85,6 +85,18 @@ async function handleInput(
     return false;
   }
 
+  if (trimmed === "/compact") {
+    const result = sessionStore.compactEntries(state.sessionId);
+    if (!result.compacted) {
+      logger.info("\nNothing to compact yet (fewer than 3 turns in this session).\n");
+    } else {
+      logger.info(
+        `\n✓ Compacted ${result.removedCount} older history entries into a ${result.summaryChars}-char summary.\n`,
+      );
+    }
+    return false;
+  }
+
   if (trimmed === "/help") {
     logger.info("\nAvailable Commands:");
     logger.info("  /model [name]        View current model or switch (e.g. /model qwen2.5:7b)");
@@ -100,6 +112,7 @@ async function handleInput(
     logger.info("  /revert file <path>  Revert a specific file to its previous state");
     logger.info("  /memory              List, add, remove, or clear project memory");
     logger.info("  /mcp                 List MCP servers, tools, or reconnect/disable servers");
+    logger.info("  /compact             Summarize older session history to save context tokens");
     logger.info("  exit / quit          Exit the REPL\n");
     return false;
   }
@@ -123,10 +136,15 @@ async function handleInput(
       return false;
     }
 
+    const rawNumCtx = await promptInput("Context Window num_ctx (leave blank for default): ");
+    const parsedNumCtx = rawNumCtx ? Number.parseInt(rawNumCtx, 10) : NaN;
+    const numCtx = Number.isFinite(parsedNumCtx) && parsedNumCtx > 0 ? parsedNumCtx : undefined;
+
     const model: ConfiguredModel = {
       name,
       url,
       apiKey: apiKey || undefined,
+      ...(numCtx !== undefined ? { numCtx } : {}),
       createdAt: Date.now(),
     };
 

@@ -1,8 +1,10 @@
 import path from "node:path";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { codeAgent, MODEL_ID } from "./agent.js";
+import { codeAgent, getActiveConfiguredModel, MODEL_ID } from "./agent.js";
 import { registry } from "./registry.js";
 import { buildProjectContext, markProjectContextDirty } from "./projectContext.js";
+import { resolveModelNumCtx } from "./models.js";
+import { contextBudgetGuard } from "./contextBudget.js";
 import { repoMapper } from "./repomap.js";
 import {
   safeParse,
@@ -12,6 +14,7 @@ import {
   runWithCodemodeHook,
   extractToolError,
   toolCallKey,
+  isContextLengthError,
 } from "../utils/index.js";
 import type { TurnResult, StopReason, AgentCallResponse } from "../types/index.js";
 
@@ -37,13 +40,20 @@ const MUTATING_TOOLS = new Set([
   "format_file",
 ]);
 
+function composePromptHistory(
+  projectContext: string,
+  history: string,
+  attachments: string,
+  workingHistory: string,
+): string {
+  return [projectContext, history, attachments, workingHistory].filter(Boolean).join("\n\n");
+}
+
 export async function runTurn(userInput: string, history: string): Promise<TurnResult> {
-  const projectContext = await buildProjectContext({ modelName: MODEL_ID });
-  let workingHistory = projectContext
-    ? history
-      ? `${projectContext}\n\n${history}`
-      : projectContext
-    : history;
+  let currentProjectContext = await buildProjectContext({ modelName: MODEL_ID });
+  let currentHistory = history;
+  let attachments = "";
+  let workingHistory = "";
 
   const mentions = [...new Set([...userInput.matchAll(/@([a-zA-Z0-9_.\-/]+)/g)].map((m) => m[1]))];
 
@@ -73,7 +83,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       } catch {}
     }
     if (attachedSnippets.length > 0) {
-      workingHistory += `\n${attachedSnippets.join("\n\n")}\n`;
+      attachments = attachedSnippets.join("\n\n");
     }
   }
 
@@ -87,10 +97,68 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
   }
 
   const agent = codeAgent;
-  let response = (await agent({
-    history: workingHistory,
-    input: userInput,
-  })) as unknown as AgentCallResponse;
+  const numCtx = resolveModelNumCtx(getActiveConfiguredModel(), MODEL_ID);
+  const budgetConfig = contextBudgetGuard.buildConfig(numCtx);
+  const emergencyConfig = contextBudgetGuard.buildConfig(Math.max(2048, Math.floor(numCtx * 0.5)), {
+    safetyRatio: 0.75,
+    compactionTriggerRatio: 0.5,
+  });
+
+  const compactAndCompose = (inputText: string, cfg = budgetConfig): string => {
+    const compacted = contextBudgetGuard.compactForTurn(
+      {
+        projectContext: currentProjectContext,
+        history: currentHistory,
+        workingHistory: [attachments, workingHistory].filter(Boolean).join("\n\n"),
+        userInput: inputText,
+      },
+      cfg,
+    );
+    if (compacted.compacted) {
+      currentProjectContext = compacted.projectContext;
+      currentHistory = compacted.history;
+      attachments = "";
+      workingHistory = compacted.workingHistory;
+      logger.warn(`[context] Compacted (${compacted.actions.join(", ")})`);
+    }
+    return composePromptHistory(currentProjectContext, currentHistory, attachments, workingHistory);
+  };
+
+  const callAgentSafely = async (inputText: string): Promise<AgentCallResponse> => {
+    const promptHistory = compactAndCompose(inputText, budgetConfig);
+    try {
+      return (await agent({
+        history: promptHistory,
+        input: inputText,
+      })) as unknown as AgentCallResponse;
+    } catch (err: unknown) {
+      if (!isContextLengthError(err)) throw err;
+      logger.warn("[context] Context limit hit (400); compacting and retrying...");
+      const reducedHistory = compactAndCompose(inputText, emergencyConfig);
+      return (await agent({
+        history: reducedHistory,
+        input: inputText,
+      })) as unknown as AgentCallResponse;
+    }
+  };
+
+  const resumeSafely = async (
+    currentResponse: AgentCallResponse,
+    payload: unknown,
+  ): Promise<AgentCallResponse> => {
+    const maxOutputTokens = Math.max(400, Math.floor(budgetConfig.numCtx * 0.25));
+    const cappedPayload = contextBudgetGuard.capToolOutputs(payload, maxOutputTokens);
+    try {
+      return (await currentResponse.resume(cappedPayload)) as unknown as AgentCallResponse;
+    } catch (err: unknown) {
+      if (!isContextLengthError(err)) throw err;
+      logger.warn("[context] Context limit hit on resume; truncating tool output and retrying...");
+      const emergencyPayload = contextBudgetGuard.capToolOutputs(payload, 300);
+      return (await currentResponse.resume(emergencyPayload)) as unknown as AgentCallResponse;
+    }
+  };
+
+  let response = await callAgentSafely(userInput);
   let rounds = 0;
   let finished = false;
   let finishSummary: string | undefined;
@@ -173,7 +241,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         const notice = priorResults
           ? `${DUPLICATE_CALL_NOTICE}\nPrevious result:\n${priorResults}\nAnswer the user now in plain English using this result without calling any tool.`
           : DUPLICATE_CALL_NOTICE;
-        response = (await response.resume(notice)) as unknown as AgentCallResponse;
+        response = await resumeSafely(response, notice);
         continue;
       }
 
@@ -194,9 +262,10 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         const err = e instanceof Error ? e : new Error(String(e));
         logger.toolError("tool batch", err);
         for (const key of callKeys) executedCalls.set(key, `Error: ${err.message}`);
-        response = (await response.resume(
+        response = await resumeSafely(
+          response,
           `Tool execution failed: ${err.message}. Re-emit with valid arguments or answer in plain English.`,
-        )) as unknown as AgentCallResponse;
+        );
         continue;
       }
 
@@ -223,7 +292,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         finished = true;
         break;
       }
-      response = (await response.resume(outputs)) as unknown as AgentCallResponse;
+      response = await resumeSafely(response, outputs);
       continue;
     }
 
@@ -350,10 +419,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         ? " You have not modified any files yet. The user asked for a change: call write_file (full content) or edit_file (targeted change) now with the real new content. Do not call read_file again — its content is already above."
         : " If you need to inspect key files (such as package.json, README.md, config files, or source files) to answer accurately and completely, call read_file now. If you already have enough information, synthesize your findings and explain clearly in plain English.";
     const workingInput = `User request: "${userInput}".\nUse the tool results above to fulfill the user's request. If changes are needed, proceed with the appropriate edit tool. If you have completed the task or have the full answer, respond in plain English. Do not re-call any tool whose result is already displayed above.${nudge}`;
-    response = (await agent({
-      history: workingHistory,
-      input: workingInput,
-    })) as unknown as AgentCallResponse;
+    response = await callAgentSafely(workingInput);
   }
 
   const rawText = response.text() ?? "";

@@ -5,11 +5,16 @@ import { z } from "zod";
 import type { ConfiguredModel } from "../types/agent.js";
 import type { ModelsConfigFile } from "../types/models.js";
 import { parseJsonWithSchema } from "../utils/index.js";
+import { isSmallModel } from "./projectContext.js";
+
+const DEFAULT_SMALL_MODEL_NUM_CTX = 8192;
+const DEFAULT_CLOUD_MODEL_NUM_CTX = 32768;
 
 const ConfiguredModelSchema = z.object({
   name: z.string(),
   url: z.string(),
   apiKey: z.string().optional(),
+  numCtx: z.number().int().positive().optional(),
 });
 
 const ModelsConfigArraySchema = z.array(ConfiguredModelSchema);
@@ -126,4 +131,20 @@ export function getProviderLabel(url: string): string {
   } catch {
     return "Custom";
   }
+}
+
+export function resolveModelNumCtx(
+  model?: ConfiguredModel | null,
+  modelId?: string | null,
+): number {
+  const envVal = process.env.CODEFIXER_NUM_CTX;
+  if (envVal) {
+    const parsed = Number.parseInt(envVal, 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  if (model?.numCtx && Number.isFinite(model.numCtx) && model.numCtx > 0) {
+    return model.numCtx;
+  }
+  const effectiveName = model?.name ?? modelId ?? "";
+  return isSmallModel(effectiveName) ? DEFAULT_SMALL_MODEL_NUM_CTX : DEFAULT_CLOUD_MODEL_NUM_CTX;
 }

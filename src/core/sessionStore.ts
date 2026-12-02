@@ -10,6 +10,8 @@ import type {
   SessionSummary,
 } from "../types/index.js";
 
+import { summarizeTurnsDeterministic } from "../utils/index.js";
+
 const DEFAULT_MAX_HISTORY_CHARS = 8000;
 const AUTO_TITLE_MAX_CHARS = 60;
 
@@ -249,6 +251,65 @@ export class SessionStore implements SessionStoreService {
 
     const combined = lines.join("\n");
     return maxChars > 0 ? combined.slice(-maxChars) : combined;
+  }
+
+  public compactEntries(
+    sessionId: string,
+    keepRecentMessages = 2,
+  ): { compacted: boolean; removedCount: number; summaryChars: number } {
+    const entries = this.getEntries(sessionId);
+    const uniqueIndices = [...new Set(entries.map((e) => e.messageIndex))].sort((a, b) => a - b);
+    if (uniqueIndices.length <= keepRecentMessages) {
+      return { compacted: false, removedCount: 0, summaryChars: 0 };
+    }
+
+    const keepSet = new Set(uniqueIndices.slice(-keepRecentMessages));
+    const olderEntries = entries.filter((e) => !keepSet.has(e.messageIndex));
+    if (olderEntries.length === 0) {
+      return { compacted: false, removedCount: 0, summaryChars: 0 };
+    }
+
+    const olderText = olderEntries
+      .map((entry) => {
+        if (entry.role === "user") return `User: ${entry.content}`;
+        if (entry.role === "assistant") return `Assistant: ${entry.content}`;
+        return entry.content;
+      })
+      .join("\n");
+
+    const summary = summarizeTurnsDeterministic(olderText, 500);
+    if (!summary) {
+      return { compacted: false, removedCount: 0, summaryChars: 0 };
+    }
+
+    const db = this.ensureDb();
+    const olderIds = olderEntries.map((e) => e.id);
+    const placeholders = olderIds.map(() => "?").join(", ");
+    const summaryIndex = Math.max(
+      0,
+      (uniqueIndices[uniqueIndices.length - keepRecentMessages] ?? 1) - 1,
+    );
+    const now = new Date().toISOString();
+
+    db.exec("BEGIN");
+    try {
+      db.prepare(`DELETE FROM session_history WHERE id IN (${placeholders})`).run(...olderIds);
+      db.prepare(
+        `INSERT INTO session_history (session_id, message_index, role, content, tool_rounds, created_at)
+         VALUES (?, ?, 'system', ?, 0, ?)`,
+      ).run(sessionId, summaryIndex, summary, now);
+      db.prepare(`UPDATE sessions SET updated_at = ? WHERE id = ?`).run(now, sessionId);
+      db.exec("COMMIT");
+    } catch (err: unknown) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+
+    return {
+      compacted: true,
+      removedCount: olderIds.length,
+      summaryChars: summary.length,
+    };
   }
 
   public getLastMessageIndex(sessionId: string): number {

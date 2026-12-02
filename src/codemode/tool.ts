@@ -10,7 +10,9 @@ import type {
   MirascopeTool,
   ToolRegistryService,
 } from "../types/index.js";
-import { buildCodemodeDescription, extractToolError } from "../utils/index.js";
+import { buildCodemodeDescription, extractToolError, truncateJsonOutput } from "../utils/index.js";
+
+const MAX_CODEMODE_RESULT_CHARS = 12_000;
 
 const FAILURE_HINT =
   "Do not retry the same call. Check arguments with codemode.describe(name), or if this is an authentication/configuration error, stop and tell the user how to fix it";
@@ -43,13 +45,17 @@ export function createCodemodeTools(
     tool: async ({ code }) => {
       try {
         const output = await browserCodeTool.execute({ code });
-        const normalized = JSON.parse(JSON.stringify(output.result ?? null)) as
+        const rawNormalized = JSON.parse(JSON.stringify(output.result ?? null)) as unknown;
+        const innerError = extractToolError(rawNormalized);
+        const normalized = truncateJsonOutput(rawNormalized, MAX_CODEMODE_RESULT_CHARS) as
           string | number | boolean | null;
-        const innerError = extractToolError(normalized);
+        const logs = Array.isArray(output.logs)
+          ? output.logs.slice(0, 50).map((line) => String(line).slice(0, 500))
+          : [];
         return {
           ok: innerError === null,
           result: normalized,
-          logs: output.logs ?? [],
+          logs,
           error: innerError === null ? null : `${innerError}. ${FAILURE_HINT}`,
         };
       } catch (err: unknown) {

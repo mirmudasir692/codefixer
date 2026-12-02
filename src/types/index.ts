@@ -11,3 +11,4 @@ export * from "./repomap.js";
 export * from "./session.js";
 export * from "./mcp.js";
 export * from "./permissions.js";
+export * from "./contextBudget.js";

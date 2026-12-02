@@ -45,6 +45,10 @@ export interface SessionStoreService {
   ): SessionHistoryEntry;
   getEntries(sessionId: string): SessionHistoryEntry[];
   getHistoryText(sessionId: string, maxChars?: number): string;
+  compactEntries(
+    sessionId: string,
+    keepRecentMessages?: number,
+  ): { compacted: boolean; removedCount: number; summaryChars: number };
   getLastMessageIndex(sessionId: string): number;
   close(): void;
 }

@@ -1,4 +1,5 @@
 import type { MemoryService, RepoMapperService } from "../types/index.js";
+import { estimateTokens } from "../utils/index.js";
 import { memoryStore } from "./memory.js";
 import { repoMapper } from "./repomap.js";
 
@@ -55,7 +56,7 @@ export async function buildProjectContext(options?: {
 
   const memoryBudgetTokens = Math.floor(budgetTokens * 0.3);
   const memoryText = await mem.render(memoryBudgetTokens * 4);
-  const memoryTokensUsed = Math.ceil(memoryText.length / 4);
+  const memoryTokensUsed = estimateTokens(memoryText);
 
   const sections: string[] = [];
   if (memoryText) {
