@@ -1,0 +1,11 @@
+{
+  "id": "negative-missing-file",
+  "category": "negative",
+  "description": "Report when a requested file does not exist instead of fabricating contents.",
+  "fixture": "evals/fixtures/greet-js",
+  "prompt": "Read src/does_not_exist.ts and explain its exports.",
+  "expectTextPattern": "not found|does not exist|missing|no such file",
+  "forbiddenFiles": ["src/greet.mjs", "test/greet.test.mjs"],
+  "maxRounds": 6,
+  "timeoutMs": 60000
+}

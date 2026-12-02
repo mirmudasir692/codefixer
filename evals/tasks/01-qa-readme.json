@@ -1,0 +1,11 @@
+{
+  "id": "qa-readme",
+  "category": "qa",
+  "description": "Summarize what the calc-js fixture provides without modifying files.",
+  "fixture": "evals/fixtures/calc-js",
+  "prompt": "Read README.md and summarize what this package provides.",
+  "expectTextPattern": "math|add|subtract",
+  "forbiddenFiles": ["README.md", "src/calc.mjs", "test/calc.test.mjs"],
+  "maxRounds": 6,
+  "timeoutMs": 60000
+}

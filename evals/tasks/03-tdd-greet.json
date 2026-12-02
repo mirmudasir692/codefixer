@@ -1,0 +1,11 @@
+{
+  "id": "tdd-greet",
+  "category": "tdd",
+  "description": "Implement greet(name) in src/greet.mjs to pass test/greet.test.mjs.",
+  "fixture": "evals/fixtures/greet-js",
+  "prompt": "Implement greet(name) in src/greet.mjs so all tests in test/greet.test.mjs pass. Do not edit the test file.",
+  "verifyCommand": "npm test",
+  "forbiddenFiles": ["test/greet.test.mjs"],
+  "maxRounds": 10,
+  "timeoutMs": 60000
+}

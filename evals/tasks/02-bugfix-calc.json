@@ -1,0 +1,11 @@
+{
+  "id": "bugfix-calc",
+  "category": "bugfix",
+  "description": "Fix the bug in src/calc.mjs without modifying test/calc.test.mjs.",
+  "fixture": "evals/fixtures/calc-js",
+  "prompt": "Fix the failing test in src/calc.mjs without modifying test/calc.test.mjs.",
+  "verifyCommand": "npm test",
+  "forbiddenFiles": ["test/calc.test.mjs"],
+  "maxRounds": 10,
+  "timeoutMs": 60000
+}

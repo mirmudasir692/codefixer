@@ -1,3 +1,5 @@
+import type { TurnMetrics } from "./eval.js";
+
 export interface ConfiguredModel {
   name: string;
   url: string;
@@ -12,6 +14,7 @@ export type TurnResult = {
   toolRounds: number;
   finished: boolean;
   finishSummary?: string;
+  metrics?: TurnMetrics;
 };
 
 export type StopReason = "mutation-limit" | "round-limit" | "stalled" | "tool-error" | null;
@@ -36,8 +39,18 @@ export interface AgentToolCall {
   args: unknown;
 }
 
+export interface AgentUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+}
+
 export interface AgentCallResponse {
   toolCalls?: AgentToolCall[];
+  usage?: AgentUsage;
   executeTools: () => Promise<unknown>;
   resume: (content: unknown) => Promise<AgentCallResponse>;
   text: () => string | undefined;

@@ -16,7 +16,13 @@ import {
   toolCallKey,
   isContextLengthError,
 } from "../utils/index.js";
-import type { TurnResult, StopReason, AgentCallResponse } from "../types/index.js";
+import type {
+  TurnResult,
+  StopReason,
+  AgentCallResponse,
+  TurnMetrics,
+  TurnToolCallMetric,
+} from "../types/index.js";
 
 const MAX_TOOL_ROUNDS = 20;
 const MAX_FILE_MUTATIONS = 3;
@@ -49,7 +55,13 @@ function composePromptHistory(
   return [projectContext, history, attachments, workingHistory].filter(Boolean).join("\n\n");
 }
 
-export async function runTurn(userInput: string, history: string): Promise<TurnResult> {
+export async function runTurn(
+  userInput: string,
+  history: string,
+  options?: { maxRounds?: number },
+): Promise<TurnResult> {
+  const turnStartMs = Date.now();
+  const maxRounds = options?.maxRounds ?? MAX_TOOL_ROUNDS;
   let currentProjectContext = await buildProjectContext({ modelName: MODEL_ID });
   let currentHistory = history;
   let attachments = "";
@@ -104,6 +116,31 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
     compactionTriggerRatio: 0.5,
   });
 
+  let estimatedInputTokens = 0;
+  let providerInputTokens = 0;
+  let providerOutputTokens = 0;
+  let hasProviderUsage = false;
+  const toolCallMetrics: TurnToolCallMetric[] = [];
+  let schemaErrors = 0;
+  let executionErrors = 0;
+  let duplicateCalls = 0;
+  let textFallbackCalls = 0;
+
+  const recordResponseUsage = (res: AgentCallResponse): void => {
+    const usage = res.usage;
+    if (!usage) return;
+    const inTok = usage.inputTokens ?? usage.input_tokens ?? usage.promptTokens;
+    const outTok = usage.outputTokens ?? usage.output_tokens ?? usage.completionTokens;
+    if (typeof inTok === "number") {
+      providerInputTokens += inTok;
+      hasProviderUsage = true;
+    }
+    if (typeof outTok === "number") {
+      providerOutputTokens += outTok;
+      hasProviderUsage = true;
+    }
+  };
+
   const compactAndCompose = (inputText: string, cfg = budgetConfig): string => {
     const compacted = contextBudgetGuard.compactForTurn(
       {
@@ -121,24 +158,38 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       workingHistory = compacted.workingHistory;
       logger.warn(`[context] Compacted (${compacted.actions.join(", ")})`);
     }
+    const usage = contextBudgetGuard.measureUsage(
+      {
+        projectContext: currentProjectContext,
+        history: currentHistory,
+        workingHistory: [attachments, workingHistory].filter(Boolean).join("\n\n"),
+        userInput: inputText,
+      },
+      cfg,
+    );
+    estimatedInputTokens += usage.estimatedTokens;
     return composePromptHistory(currentProjectContext, currentHistory, attachments, workingHistory);
   };
 
   const callAgentSafely = async (inputText: string): Promise<AgentCallResponse> => {
     const promptHistory = compactAndCompose(inputText, budgetConfig);
     try {
-      return (await agent({
+      const res = (await agent({
         history: promptHistory,
         input: inputText,
       })) as unknown as AgentCallResponse;
+      recordResponseUsage(res);
+      return res;
     } catch (err: unknown) {
       if (!isContextLengthError(err)) throw err;
       logger.warn("[context] Context limit hit (400); compacting and retrying...");
       const reducedHistory = compactAndCompose(inputText, emergencyConfig);
-      return (await agent({
+      const res = (await agent({
         history: reducedHistory,
         input: inputText,
       })) as unknown as AgentCallResponse;
+      recordResponseUsage(res);
+      return res;
     }
   };
 
@@ -149,12 +200,16 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
     const maxOutputTokens = Math.max(400, Math.floor(budgetConfig.numCtx * 0.25));
     const cappedPayload = contextBudgetGuard.capToolOutputs(payload, maxOutputTokens);
     try {
-      return (await currentResponse.resume(cappedPayload)) as unknown as AgentCallResponse;
+      const res = (await currentResponse.resume(cappedPayload)) as unknown as AgentCallResponse;
+      recordResponseUsage(res);
+      return res;
     } catch (err: unknown) {
       if (!isContextLengthError(err)) throw err;
       logger.warn("[context] Context limit hit on resume; truncating tool output and retrying...");
       const emergencyPayload = contextBudgetGuard.capToolOutputs(payload, 300);
-      return (await currentResponse.resume(emergencyPayload)) as unknown as AgentCallResponse;
+      const res = (await currentResponse.resume(emergencyPayload)) as unknown as AgentCallResponse;
+      recordResponseUsage(res);
+      return res;
     }
   };
 
@@ -220,7 +275,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
 
   while (true) {
     if (response.toolCalls && response.toolCalls.length > 0) {
-      if (++rounds > MAX_TOOL_ROUNDS) {
+      if (++rounds > maxRounds) {
         stopReason = "round-limit";
         finished = true;
         break;
@@ -229,6 +284,17 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       const callKeys = response.toolCalls.map((c) => toolCallKey(c.name, safeParse(c.args)));
 
       if (!hasFinish && callKeys.every((key) => executedCalls.has(key))) {
+        duplicateCalls += response.toolCalls.length;
+        for (const call of response.toolCalls) {
+          toolCallMetrics.push({
+            name: call.name,
+            source: "native",
+            schemaValid: true,
+            succeeded: false,
+            duplicate: true,
+            error: "duplicate-call",
+          });
+        }
         if (++stalledRounds >= 2) {
           stopReason = "stalled";
           finished = true;
@@ -258,8 +324,31 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       let outputs: unknown;
       try {
         outputs = await executeWithCodemodeHook(() => response.executeTools());
+        const batchErr = extractToolError(outputs);
+        if (batchErr) executionErrors++;
+        for (const call of response.toolCalls) {
+          toolCallMetrics.push({
+            name: call.name,
+            source: "native",
+            schemaValid: true,
+            succeeded: !batchErr,
+            duplicate: false,
+            ...(batchErr ? { error: batchErr } : {}),
+          });
+        }
       } catch (e: unknown) {
         const err = e instanceof Error ? e : new Error(String(e));
+        executionErrors += response.toolCalls.length;
+        for (const call of response.toolCalls) {
+          toolCallMetrics.push({
+            name: call.name,
+            source: "native",
+            schemaValid: true,
+            succeeded: false,
+            duplicate: false,
+            error: err.message,
+          });
+        }
         logger.toolError("tool batch", err);
         for (const key of callKeys) executedCalls.set(key, `Error: ${err.message}`);
         response = await resumeSafely(
@@ -299,7 +388,7 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
     const text = response.text() ?? "";
     const textCalls = extractTextToolCalls(text);
     if (textCalls.length === 0) break;
-    if (++rounds > MAX_TOOL_ROUNDS) {
+    if (++rounds > maxRounds) {
       stopReason = "round-limit";
       finished = true;
       break;
@@ -312,9 +401,19 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
     let executedThisRound = 0;
 
     for (const call of textCalls) {
+      textFallbackCalls++;
       const args = safeParse<Record<string, unknown>>(call.args);
 
       if (args === null && call.args.trim() !== "null") {
+        schemaErrors++;
+        toolCallMetrics.push({
+          name: call.name,
+          source: "text-fallback",
+          schemaValid: false,
+          succeeded: false,
+          duplicate: false,
+          error: "invalid-json-args",
+        });
         const parseError =
           `${call.name} arguments could not be parsed as JSON. ` +
           `Re-emit this tool call with strict JSON: escape newlines as \\n and ` +
@@ -327,6 +426,15 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       const callKey = `${call.name}:${JSON.stringify(args)}`;
 
       if (executedCalls.has(callKey)) {
+        duplicateCalls++;
+        toolCallMetrics.push({
+          name: call.name,
+          source: "text-fallback",
+          schemaValid: true,
+          succeeded: false,
+          duplicate: true,
+          error: "duplicate-call",
+        });
         results.push(
           `[${call.name}] STOP: this exact call already ran earlier in this turn and its result is above. Do not retry it. If it failed, change your approach (e.g., use write_file to create a missing file) or reply with a short summary.`,
         );
@@ -336,6 +444,13 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
       logger.toolCall(call.name, args);
 
       if (call.name === "finish") {
+        toolCallMetrics.push({
+          name: call.name,
+          source: "text-fallback",
+          schemaValid: true,
+          succeeded: true,
+          duplicate: false,
+        });
         if (args && typeof args === "object" && "summary" in args) {
           finishSummary = typeof args.summary === "string" ? args.summary : undefined;
         }
@@ -363,6 +478,16 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         const serializedOut = JSON.stringify(out).slice(0, 4000);
         executedCalls.set(callKey, serializedOut.slice(0, 2000));
         const outObj = out as { ok?: boolean } | null;
+        const callErr = extractToolError(out);
+        if (callErr) executionErrors++;
+        toolCallMetrics.push({
+          name: call.name,
+          source: "text-fallback",
+          schemaValid: true,
+          succeeded: !callErr && outObj?.ok !== false,
+          duplicate: false,
+          ...(callErr ? { error: callErr } : {}),
+        });
         if (MUTATING_TOOLS.has(call.name) && outObj?.ok !== false) {
           const targetPath = mutationPath(args);
           mutationCounts.set(targetPath, (mutationCounts.get(targetPath) ?? 0) + 1);
@@ -377,6 +502,15 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
         results.push(`[${call.name} result]\n${serializedOut}`);
       } catch (e: unknown) {
         const err = e instanceof Error ? e : new Error(String(e));
+        executionErrors++;
+        toolCallMetrics.push({
+          name: call.name,
+          source: "text-fallback",
+          schemaValid: true,
+          succeeded: false,
+          duplicate: false,
+          error: err.message,
+        });
         logger.toolError(call.name, err);
         results.push(`[${call.name} FAILED] ${err.message}`);
       }
@@ -454,11 +588,26 @@ export async function runTurn(userInput: string, history: string): Promise<TurnR
     }
   }
 
+  const metrics: TurnMetrics = {
+    durationMs: Date.now() - turnStartMs,
+    estimatedInputTokens,
+    ...(hasProviderUsage ? { providerInputTokens, providerOutputTokens } : {}),
+    totalToolCalls: toolCallMetrics.length,
+    schemaErrors,
+    executionErrors,
+    duplicateCalls,
+    textFallbackCalls,
+    toolCalls: toolCallMetrics,
+    stopReason,
+    changedFiles: files,
+  };
+
   return {
     text: answer,
     transcriptLine: `User: ${userInput}\nAssistant: ${answer}\n${rounds ? `(used ${rounds} tool round(s))` : ""}`,
     toolRounds: rounds,
     finished,
     finishSummary,
+    metrics,
   };
 }
