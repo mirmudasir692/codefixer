@@ -1,6 +1,7 @@
 import * as readline from "node:readline/promises";
 import { readFileSync } from "node:fs";
 import { getActiveTui } from "../ui/tui.js";
+import type { ApprovalChoice } from "../types/permissions.js";
 
 let sharedInterface: readline.Interface | null = null;
 
@@ -39,6 +40,42 @@ export async function confirmDestructive(question: string): Promise<boolean> {
   const tui = getActiveTui();
   if (tui?.isActive) return tui.confirm(question, true);
   return (await ask(question)).trim() === "yes-really";
+}
+
+/**
+ * Ask for a three-way approval decision: allow once, deny, or skip this action
+ * and let the agent continue with the rest of the task.
+ */
+export async function confirmChoice(
+  question: string,
+  destructive = false,
+): Promise<ApprovalChoice> {
+  const tui = getActiveTui();
+  if (tui?.isActive) return tui.confirmChoice(question, destructive);
+
+  const answer = (await ask(question)).trim().toLowerCase();
+  if (destructive) {
+    if (answer === "yes-really") return "yes";
+    if (answer === "s" || answer === "skip") return "skip";
+    return "no";
+  }
+  if (answer === "y" || answer === "yes") return "yes";
+  if (answer === "s" || answer === "skip") return "skip";
+  return "no";
+}
+
+/**
+ * Ring the terminal bell when an approval prompt appears. Kept intentionally
+ * small and portable; set CODEFIXER_APPROVAL_SOUND=0 to silence it.
+ */
+export function playApprovalSound(): void {
+  if (process.env.CODEFIXER_APPROVAL_SOUND === "0") return;
+  if (!process.stdout.isTTY) return;
+  try {
+    process.stdout.write("\x07");
+  } catch {
+    // A terminal that cannot beep should never block an approval.
+  }
 }
 
 export function errorMessage(err: unknown): string {

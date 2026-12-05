@@ -183,6 +183,8 @@ Useful first commands:
 | `/history`         | Inspect checkpoints               |
 | `/undo`            | Revert the latest file change     |
 | `/compact`         | Summarize older session history   |
+| `/turbo [on\|off]` | Toggle auto-run mode at runtime   |
+| `/review-command`  | Toggle command approval review    |
 
 ---
 
@@ -340,6 +342,22 @@ flowchart TD
 | _(default)_            | Ask before each gated action                                                |
 
 In non-interactive environments, pending approvals are denied. Use `--yes`, `--yolo`, or a permission rule when running in CI.
+
+### Approval prompts
+
+When a tool needs approval, Codefixer rings the terminal bell (disable with `CODEFIXER_APPROVAL_SOUND=0`) and asks for a three-way decision:
+
+| Choice   | Effect                                                                        |
+| -------- | ----------------------------------------------------------------------------- |
+| **yes**  | Allow this one action and continue                                            |
+| **no**   | Deny this action                                                              |
+| **skip** | Deny this action, tell the agent it was skipped, and let it continue the task |
+
+Destructive actions still require typing `yes-really`; `skip` is available there too. Use `/review-command on` to require these prompts, or `/review-command off` to skip them.
+
+### Turbo mode
+
+`/turbo` toggles the same auto-run behavior as `--yolo` without restarting. While it is on, shell commands and file mutations run without approval prompts, including destructive actions. `/turbo off` restores the default approval flow. `/review-command` is the approval-oriented inverse: `/review-command on` restores prompts, and `/review-command off` enables turbo mode. Both commands are unavailable when the session started with `--read-only`.
 
 ### Permission config
 
@@ -727,6 +745,8 @@ Reports are written to `.codefixer/evals/` by default.
 | `/mcp reconnect <server>`       | Reconnect a server                     |
 | `/mcp disable <server>`         | Disable a server                       |
 | `/compact`                      | Summarize older session history        |
+| `/turbo [on\|off]`              | Toggle auto-run mode at runtime        |
+| `/review-command [on\|off]`     | Toggle command approval review         |
 | `/clear`                        | Clear the screen                       |
 | `exit`, `quit`                  | Exit                                   |
 

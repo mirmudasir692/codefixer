@@ -4,6 +4,7 @@ import {
   configurePermissions,
   requestApproval,
   resetPermissions,
+  setPermissionMode,
 } from "../src/utils/permissions/index.js";
 import { evaluatePermission, globToRegExp } from "../src/utils/permissions/policy.js";
 import { extractToolError, isToolDenied } from "../src/utils/codemode.js";
@@ -203,6 +204,65 @@ describe("requestApproval", () => {
     });
     assert.equal(result.allowed, false);
     assert.equal(result.source, "mode");
+  });
+
+  test("setPermissionMode switches to turbo (yolo) at runtime", async () => {
+    setPermissionMode("yolo");
+    const result = await requestApproval(request({ risk: "destructive" }), {
+      config: config(),
+      isInteractive: true,
+      confirmChoice: async () => "no",
+      render: () => {},
+    });
+    assert.equal(result.allowed, true);
+    assert.equal(result.source, "mode");
+  });
+
+  test("approval choice yes allows the call and plays a sound", async () => {
+    let sounds = 0;
+    const result = await requestApproval(request(), {
+      config: config(),
+      isInteractive: true,
+      confirmChoice: async () => "yes",
+      playSound: () => {
+        sounds++;
+      },
+      render: () => {},
+    });
+    assert.equal(result.allowed, true);
+    assert.equal(result.source, "user");
+    assert.equal(sounds, 1);
+  });
+
+  test("approval choice no uses the supplied denial message", async () => {
+    const result = await requestApproval(
+      request({ deniedMessage: "User denied edit permission." }),
+      {
+        config: config(),
+        isInteractive: true,
+        confirmChoice: async () => "no",
+        render: () => {},
+      },
+    );
+    assert.equal(result.allowed, false);
+    if (!result.allowed) {
+      assert.equal(result.reason, "User denied edit permission.");
+      assert.equal(result.skipped, undefined);
+    }
+  });
+
+  test("approval choice skip denies but marks the action as skipped", async () => {
+    const result = await requestApproval(request(), {
+      config: config(),
+      isInteractive: true,
+      confirmChoice: async () => "skip",
+      render: () => {},
+    });
+    assert.equal(result.allowed, false);
+    if (!result.allowed) {
+      assert.equal(result.skipped, true);
+      assert.match(result.reason, /skipped/i);
+    }
   });
 });
 

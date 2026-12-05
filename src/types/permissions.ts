@@ -4,6 +4,9 @@ export type PermissionDecision = "allow" | "ask" | "deny";
 
 export type PermissionMode = "default" | "yes" | "yolo" | "read-only";
 
+/** User response to an interactive approval prompt. */
+export type ApprovalChoice = "yes" | "no" | "skip";
+
 export interface DiffPreview {
   path: string;
   unified: string;
@@ -26,7 +29,7 @@ export type ApprovalSource = "policy" | "mode" | "non-interactive" | "user";
 
 export type ApprovalResult =
   | { allowed: true; source: ApprovalSource }
-  | { allowed: false; source: ApprovalSource; reason: string };
+  | { allowed: false; source: ApprovalSource; reason: string; skipped?: boolean };
 
 export interface PathPermissionRule {
   glob: string;

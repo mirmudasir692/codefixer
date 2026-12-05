@@ -28,6 +28,9 @@ import { markProjectContextDirty } from "./core/projectContext.js";
 import { sessionStore } from "./core/sessionStore.js";
 import {
   configurePermissions,
+  getPermissionMode,
+  setPermissionMode,
+  resolveModeToggle,
   logger,
   usePromptInterface,
   promptInput,
@@ -85,6 +88,50 @@ async function handleInput(
     return false;
   }
 
+  const isTurboCommand = trimmed === "/turbo" || trimmed.startsWith("/turbo ");
+  const isReviewCommand = trimmed === "/review-command" || trimmed.startsWith("/review-command ");
+
+  if (isTurboCommand || isReviewCommand) {
+    const command = isTurboCommand ? "/turbo" : "/review-command";
+    const kind = isTurboCommand ? "turbo" : "review";
+    const arg = trimmed.slice(command.length).trim();
+    const current = getPermissionMode();
+
+    if (current === "read-only") {
+      logger.warn(
+        `\n${command} is unavailable in --read-only mode. Restart without --read-only.\n`,
+      );
+      return false;
+    }
+
+    const next = resolveModeToggle(current, arg, kind);
+    if (!next) {
+      logger.warn(`\nUsage: ${command} [on|off]\n`);
+      return false;
+    }
+
+    setPermissionMode(next);
+    getActiveTui()?.setStatus(getStatus());
+
+    const turboOn = next === "yolo";
+    if (kind === "turbo") {
+      if (turboOn) {
+        logger.warn(
+          "\n⚡ Turbo mode ON — commands and file changes run without approval. Use /turbo off to restore prompts.\n",
+        );
+      } else {
+        logger.info("\n✓ Turbo mode OFF — approval prompts restored.\n");
+      }
+    } else if (turboOn) {
+      logger.warn(
+        "\n⚡ Command review OFF — commands run without approval. Use /review-command on to restore review.\n",
+      );
+    } else {
+      logger.info("\n✓ Command review ON — yes/no/skip approvals and sound restored.\n");
+    }
+    return false;
+  }
+
   if (trimmed === "/compact") {
     const result = sessionStore.compactEntries(state.sessionId);
     if (!result.compacted) {
@@ -113,6 +160,8 @@ async function handleInput(
     logger.info("  /memory              List, add, remove, or clear project memory");
     logger.info("  /mcp                 List MCP servers, tools, or reconnect/disable servers");
     logger.info("  /compact             Summarize older session history to save context tokens");
+    logger.info("  /turbo [on|off]      Toggle auto-run mode (skip approval prompts)");
+    logger.info("  /review-command [on|off]  Toggle command review (yes/no/skip approvals)");
     logger.info("  exit / quit          Exit the REPL\n");
     return false;
   }
@@ -674,10 +723,20 @@ function getStatus(): TuiStatus {
   const cwd = process.cwd();
   const shortCwd = cwd.startsWith(home) ? "~" + cwd.slice(home.length) : cwd;
 
+  const permissionMode = getPermissionMode();
+  const mode =
+    permissionMode === "yolo"
+      ? "Turbo"
+      : permissionMode === "yes"
+        ? "Auto"
+        : permissionMode === "read-only"
+          ? "Ask"
+          : "Build";
+
   const activeConf = getActiveConfiguredModel();
   if (activeConf) {
     return {
-      mode: "Build",
+      mode,
       model: activeConf.name,
       provider: getProviderLabel(activeConf.url),
       cwd: shortCwd,
@@ -700,7 +759,7 @@ function getStatus(): TuiStatus {
     }
   }
 
-  return { mode: "Build", model, provider, cwd: shortCwd, branch };
+  return { mode, model, provider, cwd: shortCwd, branch };
 }
 
 async function startTuiRepl(resumeSessionId?: string): Promise<void> {
@@ -773,7 +832,7 @@ async function startPlainRepl(resumeSessionId?: string): Promise<void> {
     logger.info(`Codefixer (${modelLabel}) — type 'exit' to quit.`);
   }
   logger.info(
-    `Commands: /models, /configure-model, /messages, /history, /undo, /revert <n>, /help\n`,
+    `Commands: /models, /configure-model, /messages, /history, /undo, /revert <n>, /turbo, /review-command, /help\n`,
   );
 
   const state = newState(resumeSessionId);

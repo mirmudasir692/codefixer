@@ -1,11 +1,12 @@
 import type {
+  ApprovalChoice,
   ApprovalRequest,
   ApprovalResult,
   PermissionConfig,
   PermissionMode,
 } from "../../types/permissions.js";
 import { renderApproval } from "../../ui/approval.js";
-import { confirm, confirmDestructive } from "../cli.js";
+import { confirm, confirmChoice, confirmDestructive, playApprovalSound } from "../cli.js";
 import { logger } from "../logger.js";
 import { loadPermissionConfig } from "./config.js";
 import { evaluatePermission } from "./policy.js";
@@ -17,6 +18,8 @@ export * from "./commands.js";
 export interface ApprovalDependencies {
   confirm: (question: string) => Promise<boolean>;
   confirmDestructive: (question: string) => Promise<boolean>;
+  confirmChoice?: (question: string, destructive: boolean) => Promise<ApprovalChoice>;
+  playSound?: () => void;
   render: (request: ApprovalRequest) => void;
   isInteractive: boolean;
   config: PermissionConfig;
@@ -44,6 +47,11 @@ export function resetPermissions(): void {
 
 export function getPermissionMode(): PermissionMode {
   return activeMode;
+}
+
+/** Switch permission mode at runtime (used by the `/turbo` REPL command). */
+export function setPermissionMode(mode: PermissionMode): void {
+  activeMode = mode;
 }
 
 function denyReason(request: ApprovalRequest, mode: PermissionMode): string {
@@ -95,17 +103,40 @@ export async function requestApproval(
     };
   }
 
+  const playSound = deps.playSound ?? playApprovalSound;
+  playSound();
+
   const render = deps.render ?? renderApproval;
   render(request);
 
   const destructive = request.risk === "destructive";
-  const question = destructive ? 'Type "yes-really" to confirm: ' : `Allow ${request.tool}? [y/N] `;
+  const question = destructive
+    ? `Allow destructive ${request.tool}? Type "yes-really" to allow, "skip" to skip: `
+    : `Allow ${request.tool}? [y]es / [n]o / [s]kip: `;
 
-  const allowed = destructive
-    ? await (deps.confirmDestructive ?? confirmDestructive)(question)
-    : await (deps.confirm ?? confirm)(question);
+  let choice: ApprovalChoice;
+  if (deps.confirmChoice) {
+    choice = await deps.confirmChoice(question, destructive);
+  } else if (deps.confirm || deps.confirmDestructive) {
+    // Preserve the legacy boolean dependency for callers and tests.
+    const allowed = destructive
+      ? await (deps.confirmDestructive ?? confirmDestructive)(question)
+      : await (deps.confirm ?? confirm)(question);
+    choice = allowed ? "yes" : "no";
+  } else {
+    choice = await confirmChoice(question, destructive);
+  }
 
-  if (allowed) return { allowed: true, source: "user" };
+  if (choice === "yes") return { allowed: true, source: "user" };
+
+  if (choice === "skip") {
+    return {
+      allowed: false,
+      source: "user",
+      reason: `User skipped ${request.tool}. Continue without running it.`,
+      skipped: true,
+    };
+  }
 
   return {
     allowed: false,

@@ -18,7 +18,7 @@ import {
 } from "./ansi.js";
 import { welcomeLines } from "./banner.js";
 import { getProjectFiles } from "../utils/path.js";
-import type { TuiStatus, SlashCommand, FileSuggestion } from "../types/index.js";
+import type { TuiStatus, SlashCommand, FileSuggestion, ApprovalChoice } from "../types/index.js";
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/help", description: "List all available interactive commands" },
@@ -33,6 +33,11 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/undo", description: "Revert the most recent file change" },
   { name: "/revert", description: "Revert files to earlier checkpoint" },
   { name: "/clear", description: "Clear current conversation screen" },
+  { name: "/turbo", description: "Toggle auto-run mode (skip approval prompts)" },
+  {
+    name: "/review-command",
+    description: "Toggle command review (yes/no/skip approvals)",
+  },
   { name: "/exit", description: "Exit Codefixer" },
 ];
 
@@ -52,6 +57,10 @@ export class Tui {
   private pendingConfirm: ((value: boolean) => void) | null = null;
   private confirmText = "";
   private confirmInput = "";
+  private pendingChoice: ((value: ApprovalChoice) => void) | null = null;
+  private choiceText = "";
+  private choiceInput = "";
+  private choiceDestructive = false;
   private commandHistory: string[] = [];
   private historyIndex = 0;
   private scrollOffset = 0;
@@ -192,8 +201,10 @@ export class Tui {
     process.stdout.write(SHOW_CURSOR + ALT_SCREEN_OFF + RESET);
     this.pendingInput?.("");
     this.pendingConfirm?.(false);
+    this.pendingChoice?.("no");
     this.pendingInput = null;
     this.pendingConfirm = null;
+    this.pendingChoice = null;
   }
 
   public print(text: string): void {
@@ -290,10 +301,25 @@ export class Tui {
     });
   }
 
+  public confirmChoice(question: string, destructive = false): Promise<ApprovalChoice> {
+    this.print(question);
+    this.choiceDestructive = destructive;
+    this.choiceText = destructive
+      ? 'Type "yes-really" to allow, "skip" to skip, Enter to deny'
+      : "y = yes  ·  n = no  ·  s = skip";
+    this.choiceInput = "";
+    return new Promise((resolve) => {
+      this.pendingChoice = resolve;
+      this.scheduleRender();
+    });
+  }
+
   private onData = (data: Buffer): void => {
     if (!this.active) return;
     const s = data.toString("utf8");
-    if (this.pendingConfirm) {
+    if (this.pendingChoice) {
+      this.handleChoiceKey(s);
+    } else if (this.pendingConfirm) {
       this.handleConfirmKey(s);
     } else if (this.awaitingInput) {
       this.handleInputKey(s);
@@ -548,6 +574,64 @@ export class Tui {
     this.scheduleRender();
   }
 
+  private finishChoice(choice: ApprovalChoice): void {
+    const resolve = this.pendingChoice;
+    this.pendingChoice = null;
+    this.choiceInput = "";
+    this.choiceDestructive = false;
+    const label = choice === "yes" ? "✓ Allowed" : choice === "skip" ? "⏭ Skipped" : "✗ Denied";
+    const color = choice === "yes" ? colors.green : choice === "skip" ? colors.orange : colors.red;
+    this.print(paint(label, color, BOLD));
+    resolve?.(choice);
+  }
+
+  private handleChoiceKey(s: string): void {
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+
+      if (ch === "\r" || ch === "\n") {
+        if (this.choiceDestructive) {
+          const value = this.choiceInput.trim().toLowerCase();
+          this.finishChoice(value === "yes-really" ? "yes" : value === "skip" ? "skip" : "no");
+        } else {
+          this.finishChoice("no");
+        }
+        i++;
+        continue;
+      }
+
+      if (ch === "\x03" || ch === "\x1b") {
+        this.finishChoice("no");
+        break;
+      }
+
+      if (this.choiceDestructive) {
+        if (ch === "\x7f" || ch === "\x08") {
+          this.choiceInput = this.choiceInput.slice(0, -1);
+        } else if (ch >= " ") {
+          this.choiceInput += ch;
+        }
+      } else {
+        const lower = ch.toLowerCase();
+        if (lower === "y") {
+          this.finishChoice("yes");
+          break;
+        }
+        if (lower === "s") {
+          this.finishChoice("skip");
+          break;
+        }
+        if (lower === "n") {
+          this.finishChoice("no");
+          break;
+        }
+      }
+      i++;
+    }
+    this.scheduleRender();
+  }
+
   private onResize = (): void => {
     if (!this.active) return;
     this.paintScreen();
@@ -606,6 +690,8 @@ export class Tui {
       sidebarLines.push(paint("/history  ", colors.accent) + paint("checkpoints", colors.dim));
       sidebarLines.push(paint("/undo     ", colors.accent) + paint("revert last", colors.dim));
       sidebarLines.push(paint("/messages ", colors.accent) + paint("turns", colors.dim));
+      sidebarLines.push(paint("/turbo    ", colors.accent) + paint("auto-run", colors.dim));
+      sidebarLines.push(paint("/review-command ", colors.accent) + paint("review", colors.dim));
       sidebarLines.push(paint("/clear    ", colors.accent) + paint("clean screen", colors.dim));
       sidebarLines.push(paint("─".repeat(sidebarW - 3), colors.dim));
       sidebarLines.push(paint(" Status", colors.white, BOLD));
@@ -719,16 +805,21 @@ export class Tui {
       } else if (y === inputTop + 1) {
         const boxW = Math.max(20, mainW - 4);
         const borderColor = this.busy ? colors.accent : colors.dim;
+        const isChoice = Boolean(this.pendingChoice);
         const isConfirm = Boolean(this.pendingConfirm);
+        const isPrompt = isChoice || isConfirm;
 
-        const mark = isConfirm
+        const mark = isPrompt
           ? paint(" ? ", colors.white, colors.orangeBg, BOLD)
           : paint(" ❯ ", colors.white, colors.accentBg, BOLD);
 
         const innerW = Math.max(1, boxW - 8);
 
         let inputFormatted: string;
-        if (isConfirm) {
+        if (isChoice) {
+          const val = this.choiceText + (this.choiceInput ? " " + this.choiceInput : "");
+          inputFormatted = paint(val, colors.orange, BOLD);
+        } else if (isConfirm) {
           const val = this.confirmText + (this.confirmInput ? " " + this.confirmInput : "");
           inputFormatted = paint(val, colors.orange, BOLD);
         } else if (this.input) {
