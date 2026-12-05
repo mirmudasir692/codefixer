@@ -9,6 +9,10 @@ export const HIDE_CURSOR = `${ESC}?25l`;
 export const SHOW_CURSOR = `${ESC}?25h`;
 export const ALT_SCREEN_ON = `${ESC}?1049h`;
 export const ALT_SCREEN_OFF = `${ESC}?1049l`;
+// Kitty keyboard protocol: push flag 1 (disambiguate escape codes) so
+// modified keys such as Shift+Enter can be told apart from plain Enter.
+export const KITTY_KEYBOARD_ON = `${ESC}>1u`;
+export const KITTY_KEYBOARD_OFF = `${ESC}<u`;
 export const CLEAR_SCREEN = `${ESC}2J`;
 export const CLEAR_LINE = `${ESC}2K`;
 export const CLEAR_TO_EOL = `${ESC}K`;

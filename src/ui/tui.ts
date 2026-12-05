@@ -6,6 +6,8 @@ import {
   CLEAR_TO_EOL,
   HIDE_CURSOR,
   HOME,
+  KITTY_KEYBOARD_OFF,
+  KITTY_KEYBOARD_ON,
   NO_REVERSE,
   RESET,
   REVERSE,
@@ -43,6 +45,43 @@ export const SLASH_COMMANDS: SlashCommand[] = [
 
 const MAX_TRANSCRIPT_LINES = 1000;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/**
+ * Translate Kitty keyboard-protocol sequences (CSI ... u) into the legacy
+ * byte sequences the rest of the input handling already understands.
+ * Shift+Enter becomes "\n" so it can be distinguished from plain Enter ("\r").
+ */
+export function decodeKittyInput(data: string): string {
+  return data.replace(
+    /\x1b\[(\d+)(?:;(\d+)(?::\d+)?)?u/g,
+    (_match: string, codeText: string, modifierText?: string) => {
+      const code = Number(codeText);
+      const modifier = Number(modifierText ?? 1);
+      const bits = Math.max(0, modifier - 1);
+      const shift = (bits & 1) !== 0;
+      const ctrl = (bits & 4) !== 0;
+
+      if (code === 13) return shift ? "\n" : "\r";
+      if (code === 9) return "\t";
+      if (code === 127 || code === 8) return "\x7f";
+      if (code === 27) return "\x1b";
+
+      if (ctrl) {
+        if (code >= 97 && code <= 122) return String.fromCharCode(code - 96);
+        if (code >= 65 && code <= 90) return String.fromCharCode(code - 64);
+        if (code === 91) return "\x1b";
+        if (code === 32) return "\x00";
+        return "";
+      }
+
+      if (code >= 32) {
+        const char = String.fromCodePoint(code);
+        return shift ? char.toUpperCase() : char;
+      }
+      return "";
+    },
+  );
+}
 
 export class Tui {
   private active = false;
@@ -180,7 +219,7 @@ export class Tui {
     this.version = version;
     this.welcome = welcomeLines(version);
 
-    process.stdout.write(ALT_SCREEN_ON + HIDE_CURSOR);
+    process.stdout.write(ALT_SCREEN_ON + HIDE_CURSOR + KITTY_KEYBOARD_ON);
     this.paintScreen();
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.resume();
@@ -198,7 +237,7 @@ export class Tui {
     process.stdout.off("resize", this.onResize);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
     process.stdin.pause();
-    process.stdout.write(SHOW_CURSOR + ALT_SCREEN_OFF + RESET);
+    process.stdout.write(KITTY_KEYBOARD_OFF + SHOW_CURSOR + ALT_SCREEN_OFF + RESET);
     this.pendingInput?.("");
     this.pendingConfirm?.(false);
     this.pendingChoice?.("no");
@@ -316,7 +355,7 @@ export class Tui {
 
   private onData = (data: Buffer): void => {
     if (!this.active) return;
-    const s = data.toString("utf8");
+    const s = decodeKittyInput(data.toString("utf8"));
     if (this.pendingChoice) {
       this.handleChoiceKey(s);
     } else if (this.pendingConfirm) {
@@ -335,16 +374,161 @@ export class Tui {
     this.pendingInput = null;
     if (value) {
       this.commandHistory.push(value);
-      this.print(paint("❯ ", colors.accent, BOLD) + paint(value, colors.white, BOLD));
+      const lines = value.split("\n");
+      for (let index = 0; index < lines.length; index++) {
+        const prefix = index === 0 ? "❯ " : "  ";
+        this.print(paint(prefix, colors.accent, BOLD) + paint(lines[index], colors.white, BOLD));
+      }
     }
     this.input = "";
     this.cursor = 0;
     resolve?.(value);
   }
 
+  private getCursorLineInfo(): { line: number; column: number } {
+    const before = this.input.slice(0, this.cursor);
+    const line = (before.match(/\n/g) ?? []).length;
+    const column = this.cursor - before.lastIndexOf("\n") - 1;
+    return { line, column };
+  }
+
+  private getInputDisplayLines(): string[] {
+    if (!this.input) return [paint(this.placeholder, colors.dim)];
+    const { line: cursorLine, column: cursorCol } = this.getCursorLineInfo();
+    return this.input.split("\n").map((line, index) => {
+      if (index !== cursorLine) return paint(line, colors.text);
+      const before = line.slice(0, cursorCol);
+      const cursorChar = line[cursorCol] ?? " ";
+      const after = line.slice(cursorCol + 1);
+      return (
+        paint(before, colors.text) + REVERSE + cursorChar + NO_REVERSE + paint(after, colors.text)
+      );
+    });
+  }
+
+  private insertText(text: string): void {
+    this.input = this.input.slice(0, this.cursor) + text + this.input.slice(this.cursor);
+    this.cursor += text.length;
+    this.hint = "";
+    this.hideSuggestions = false;
+    this.selectedSuggestionIndex = 0;
+  }
+
+  private insertNewline(): void {
+    this.insertText("\n");
+  }
+
+  private deleteBackward(): void {
+    if (this.cursor === 0) return;
+    this.input = this.input.slice(0, this.cursor - 1) + this.input.slice(this.cursor);
+    this.cursor--;
+    this.hideSuggestions = false;
+    this.selectedSuggestionIndex = 0;
+  }
+
+  private clearInput(): void {
+    this.input = "";
+    this.cursor = 0;
+    this.hideSuggestions = false;
+  }
+
+  private killToEndOfLine(): void {
+    this.input = this.input.slice(0, this.cursor);
+  }
+
+  private handleInterrupt(): void {
+    if (this.input.length > 0) {
+      this.clearInput();
+    } else {
+      this.onExit?.();
+    }
+  }
+
+  private moveCursorVertical(delta: number): boolean {
+    if (!this.input.includes("\n")) return false;
+    const { line: cursorLine, column } = this.getCursorLineInfo();
+    const lineStarts = [0];
+    for (let i = 0; i < this.input.length; i++) {
+      if (this.input[i] === "\n") lineStarts.push(i + 1);
+    }
+    const targetLine = cursorLine + delta;
+    if (targetLine < 0 || targetLine >= lineStarts.length) return false;
+    const targetStart = lineStarts[targetLine];
+    const targetEnd =
+      targetLine + 1 < lineStarts.length ? lineStarts[targetLine + 1] - 1 : this.input.length;
+    this.cursor = Math.min(targetStart + column, targetEnd);
+    return true;
+  }
+
+  private acceptSuggestion(): void {
+    const suggestions = this.getActiveSuggestions();
+    if (!suggestions || suggestions.items.length === 0) return;
+    const chosen = suggestions.items[this.selectedSuggestionIndex % suggestions.items.length];
+    if (!chosen) return;
+
+    if (suggestions.type === "file") {
+      const mention = this.getActiveMention();
+      if (!mention) return;
+      const insert = `@${chosen.value}${chosen.isDir ? "" : " "}`;
+      const before = this.input.slice(0, mention.start);
+      const after = this.input.slice(this.cursor);
+      this.input = before + insert + after;
+      this.cursor = before.length + insert.length;
+      this.hideSuggestions = false;
+      this.selectedSuggestionIndex = 0;
+      this.scheduleRender();
+      return;
+    }
+
+    this.input = chosen.value;
+    this.cursor = this.input.length;
+    this.hideSuggestions = false;
+    this.selectedSuggestionIndex = 0;
+    this.scheduleRender();
+  }
+
+  private handleEnter(): void {
+    const suggestions = this.getActiveSuggestions();
+    if (suggestions && suggestions.items.length > 0) {
+      const chosen = suggestions.items[this.selectedSuggestionIndex % suggestions.items.length];
+      if (chosen) {
+        if (suggestions.type === "file") {
+          const mention = this.getActiveMention();
+          if (mention) {
+            const insert = `@${chosen.value}${chosen.isDir ? "" : " "}`;
+            const before = this.input.slice(0, mention.start);
+            const after = this.input.slice(this.cursor);
+            this.input = before + insert + after;
+            this.cursor = before.length + insert.length;
+            this.hideSuggestions = false;
+            this.selectedSuggestionIndex = 0;
+            this.scheduleRender();
+            return;
+          }
+        } else if (this.input.startsWith("/") && this.input.trim() !== chosen.value.trim()) {
+          const cmd = SLASH_COMMANDS.find((c) => c.name === chosen.value.trim());
+          if (cmd) {
+            this.input = chosen.value;
+            this.cursor = this.input.length;
+            this.scheduleRender();
+            return;
+          }
+        }
+      }
+    }
+    this.submitInput();
+  }
+
   private handleEscape(seq: string): void {
     const suggestions = this.getActiveSuggestions();
-    switch (seq) {
+    // Kitty protocol may report functional keys as CSI 1;1A / 1;1H etc.
+    let key = seq;
+    const csi = /^\x1b\[([0-9;]*)([A-Za-z~])$/.exec(seq);
+    if (csi) {
+      const params = csi[1].replace(/^1(?:;1)?$/, "");
+      if (params === "" && "ABCDHF".includes(csi[2])) key = `\x1b[${csi[2]}`;
+    }
+    switch (key) {
       case "\x1b[A":
         if (suggestions && suggestions.items.length > 0) {
           this.selectedSuggestionIndex =
@@ -352,6 +536,7 @@ export class Tui {
             suggestions.items.length;
           break;
         }
+        if (this.moveCursorVertical(-1)) break;
         if (this.commandHistory.length) {
           this.historyIndex = Math.max(0, this.historyIndex - 1);
           this.input = this.commandHistory[this.historyIndex] ?? "";
@@ -364,6 +549,7 @@ export class Tui {
             (this.selectedSuggestionIndex + 1) % suggestions.items.length;
           break;
         }
+        if (this.moveCursorVertical(1)) break;
         this.historyIndex = Math.min(this.commandHistory.length, this.historyIndex + 1);
         this.input = this.commandHistory[this.historyIndex] ?? "";
         this.cursor = this.input.length;
@@ -405,7 +591,19 @@ export class Tui {
       const ch = s[i];
 
       if (ch === "\x1b") {
-        const match = /^\x1b\[[0-9;?]*[A-Za-z~]/.exec(s.slice(i));
+        const rest = s.slice(i);
+        // Common Shift+Enter encodings used by terminal keybindings and xterm
+        // modifyOtherKeys. Kitty protocol sequences are decoded in onData().
+        const newlineSequence = ["\x1b\r", "\x1b\n", "\x1b[13;2~", "\x1b[27;2;13~"].find((seq) =>
+          rest.startsWith(seq),
+        );
+        if (newlineSequence) {
+          this.insertNewline();
+          i += newlineSequence.length;
+          continue;
+        }
+
+        const match = /^\x1b\[[0-9;?]*[A-Za-z~]/.exec(rest);
         if (match) {
           this.handleEscape(match[0]);
           i += match[0].length;
@@ -422,88 +620,24 @@ export class Tui {
       }
 
       if (ch === "\t") {
-        const suggestions = this.getActiveSuggestions();
-        if (suggestions && suggestions.items.length > 0) {
-          const chosen = suggestions.items[this.selectedSuggestionIndex % suggestions.items.length];
-          if (chosen) {
-            if (suggestions.type === "file") {
-              const mention = this.getActiveMention();
-              if (mention) {
-                const insert = `@${chosen.value}${chosen.isDir ? "" : " "}`;
-                const before = this.input.slice(0, mention.start);
-                const after = this.input.slice(this.cursor);
-                this.input = before + insert + after;
-                this.cursor = before.length + insert.length;
-                this.hideSuggestions = false;
-                this.selectedSuggestionIndex = 0;
-                this.scheduleRender();
-              }
-            } else {
-              this.input = chosen.value;
-              this.cursor = this.input.length;
-              this.hideSuggestions = false;
-              this.selectedSuggestionIndex = 0;
-              this.scheduleRender();
-            }
-          }
-        }
+        this.acceptSuggestion();
         i++;
         continue;
       }
 
-      if (ch === "\r" || ch === "\n") {
-        const suggestions = this.getActiveSuggestions();
-        if (suggestions && suggestions.items.length > 0) {
-          const chosen = suggestions.items[this.selectedSuggestionIndex % suggestions.items.length];
-          if (chosen) {
-            if (suggestions.type === "file") {
-              const mention = this.getActiveMention();
-              if (mention) {
-                const insert = `@${chosen.value}${chosen.isDir ? "" : " "}`;
-                const before = this.input.slice(0, mention.start);
-                const after = this.input.slice(this.cursor);
-                this.input = before + insert + after;
-                this.cursor = before.length + insert.length;
-                this.hideSuggestions = false;
-                this.selectedSuggestionIndex = 0;
-                this.scheduleRender();
-                i++;
-                continue;
-              }
-            } else if (this.input.startsWith("/") && this.input.trim() !== chosen.value.trim()) {
-              const cmd = SLASH_COMMANDS.find((c) => c.name === chosen.value.trim());
-              if (cmd) {
-                this.input = chosen.value;
-                this.cursor = this.input.length;
-                this.scheduleRender();
-                i++;
-                continue;
-              }
-            }
-          }
-        }
-        this.submitInput();
+      if (ch === "\r") {
+        this.handleEnter();
+      } else if (ch === "\n") {
+        // Shift+Enter / Ctrl+J inserts a new line instead of submitting.
+        this.insertNewline();
       } else if (ch === "\x03" || ch === "\x04") {
-        if (this.input.length > 0) {
-          this.input = "";
-          this.cursor = 0;
-          this.hideSuggestions = false;
-        } else {
-          this.onExit?.();
-        }
+        this.handleInterrupt();
       } else if (ch === "\x7f" || ch === "\x08") {
-        if (this.cursor > 0) {
-          this.input = this.input.slice(0, this.cursor - 1) + this.input.slice(this.cursor);
-          this.cursor--;
-          this.hideSuggestions = false;
-          this.selectedSuggestionIndex = 0;
-        }
+        this.deleteBackward();
       } else if (ch === "\x15") {
-        this.input = "";
-        this.cursor = 0;
-        this.hideSuggestions = false;
+        this.clearInput();
       } else if (ch === "\x0b") {
-        this.input = this.input.slice(0, this.cursor);
+        this.killToEndOfLine();
       } else if (ch === "\x01") {
         this.cursor = 0;
       } else if (ch === "\x05") {
@@ -511,11 +645,7 @@ export class Tui {
       } else if (ch === "\x10") {
         this.hint = "Commands: /messages /history /undo /revert file <path> /help";
       } else if (ch >= " ") {
-        this.input = this.input.slice(0, this.cursor) + ch + this.input.slice(this.cursor);
-        this.cursor++;
-        this.hint = "";
-        this.hideSuggestions = false;
-        this.selectedSuggestionIndex = 0;
+        this.insertText(ch);
       }
       i++;
     }
@@ -659,7 +789,19 @@ export class Tui {
     const mainW = cols - sidebarW;
     const out: string[] = [];
 
-    const inputTop = Math.max(4, rows - 4);
+    const totalInputLines = Math.max(1, this.input.split("\n").length);
+    const maxInputLines = Math.max(1, rows - 5);
+    const visibleInputLines = Math.min(totalInputLines, maxInputLines);
+    const cursorLine = this.getCursorLineInfo().line;
+    const inputFirstLine =
+      totalInputLines > visibleInputLines
+        ? Math.min(
+            Math.max(0, cursorLine - visibleInputLines + 1),
+            totalInputLines - visibleInputLines,
+          )
+        : 0;
+    const inputTop = rows - 3 - visibleInputLines;
+    const displayInputLines = this.getInputDisplayLines();
     const suggestions = this.getActiveSuggestions();
     const hasSuggestions = Boolean(suggestions && suggestions.items.length > 0);
     const maxSuggestions = Math.min(6, Math.max(1, inputTop - 5));
@@ -802,38 +944,33 @@ export class Tui {
         const boxW = Math.max(20, mainW - 4);
         const borderColor = this.busy ? colors.accent : colors.dim;
         mainText = "  " + paint("╭" + "─".repeat(boxW - 2) + "╮", borderColor);
-      } else if (y === inputTop + 1) {
+      } else if (y > inputTop && y < inputTop + 1 + visibleInputLines) {
         const boxW = Math.max(20, mainW - 4);
         const borderColor = this.busy ? colors.accent : colors.dim;
         const isChoice = Boolean(this.pendingChoice);
         const isConfirm = Boolean(this.pendingConfirm);
         const isPrompt = isChoice || isConfirm;
+        const lineIndex = y - inputTop - 1;
+        const absoluteLine = inputFirstLine + lineIndex;
 
-        const mark = isPrompt
-          ? paint(" ? ", colors.white, colors.orangeBg, BOLD)
-          : paint(" ❯ ", colors.white, colors.accentBg, BOLD);
+        const mark =
+          absoluteLine === 0
+            ? isPrompt
+              ? paint(" ? ", colors.white, colors.orangeBg, BOLD)
+              : paint(" ❯ ", colors.white, colors.accentBg, BOLD)
+            : "   ";
 
         const innerW = Math.max(1, boxW - 8);
 
         let inputFormatted: string;
         if (isChoice) {
           const val = this.choiceText + (this.choiceInput ? " " + this.choiceInput : "");
-          inputFormatted = paint(val, colors.orange, BOLD);
+          inputFormatted = absoluteLine === 0 ? paint(val, colors.orange, BOLD) : "";
         } else if (isConfirm) {
           const val = this.confirmText + (this.confirmInput ? " " + this.confirmInput : "");
-          inputFormatted = paint(val, colors.orange, BOLD);
-        } else if (this.input) {
-          const before = this.input.slice(0, this.cursor);
-          const cursorChar = this.input[this.cursor] ?? " ";
-          const after = this.input.slice(this.cursor + 1);
-          inputFormatted =
-            paint(before, colors.text) +
-            REVERSE +
-            cursorChar +
-            NO_REVERSE +
-            paint(after, colors.text);
+          inputFormatted = absoluteLine === 0 ? paint(val, colors.orange, BOLD) : "";
         } else {
-          inputFormatted = paint(this.placeholder, colors.dim);
+          inputFormatted = displayInputLines[absoluteLine] ?? "";
         }
 
         const fittedInput = fit(inputFormatted, innerW);
@@ -846,7 +983,7 @@ export class Tui {
           fittedInput +
           " " +
           paint("│", borderColor);
-      } else if (y === inputTop + 2) {
+      } else if (y === inputTop + 1 + visibleInputLines) {
         const boxW = Math.max(20, mainW - 4);
         const borderColor = this.busy ? colors.accent : colors.dim;
         mainText = "  " + paint("╰" + "─".repeat(boxW - 2) + "╯", borderColor);

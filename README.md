@@ -755,6 +755,7 @@ Reports are written to `.codefixer/evals/` by default.
 | Key                   | Action                            |
 | --------------------- | --------------------------------- |
 | `Enter`               | Send input or accept autocomplete |
+| `Shift+Enter`         | Insert a new line                 |
 | `↑` / `↓`             | History or suggestions            |
 | `←` / `→`             | Move cursor                       |
 | `Tab`                 | Accept suggestion                 |
@@ -763,6 +764,21 @@ Reports are written to `.codefixer/evals/` by default.
 | `Ctrl+C`              | Clear line; exit when empty       |
 | `Ctrl+U`              | Clear line                        |
 | `Ctrl+A` / `Ctrl+E`   | Start/end of line                 |
+
+> `Shift+Enter` requires a terminal that reports it separately from `Enter`.
+> Codefixer enables the Kitty keyboard protocol automatically and also accepts
+> the common `ESC+Enter`, `Ctrl+J`, and xterm modifyOtherKeys encodings. If your
+> terminal still sends plain `Enter` for `Shift+Enter` (for example, VS Code's
+> default keybindings), bind it to send `\u001b\r`:
+>
+> ```json
+> {
+>   "key": "shift+enter",
+>   "command": "workbench.action.terminal.sendSequence",
+>   "args": { "text": "\u001b\r" },
+>   "when": "terminalFocus"
+> }
+> ```
 
 ### `@` mentions
 
