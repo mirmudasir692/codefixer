@@ -6,6 +6,7 @@ import type {
 import type { JSONSchema7 } from "json-schema";
 import { z } from "zod";
 import type { CodemodeToolHook, RegisteredTool } from "../types/index.js";
+import { isCoreTool, type ToolMode } from "./toolModes.js";
 
 const turnHookStorage = new AsyncLocalStorage<CodemodeToolHook>();
 
@@ -95,16 +96,37 @@ export function buildCompactToolIndex(descriptors: JsonSchemaExecutableToolDescr
     .join("\n");
 }
 
-export function buildCodemodeDescription(descriptors: JsonSchemaExecutableToolDescriptors): string {
-  const index = buildCompactToolIndex(descriptors);
+export function buildCodemodeDescription(
+  descriptors: JsonSchemaExecutableToolDescriptors,
+  mode: ToolMode = "build",
+): string {
+  const visible: JsonSchemaExecutableToolDescriptors =
+    mode === "build"
+      ? Object.fromEntries(
+          Object.entries(descriptors).filter(
+            ([name]) => isCoreTool(name) || name === "describe" || name === "searchTools",
+          ),
+        )
+      : descriptors;
+  const index = buildCompactToolIndex(visible);
+  const header =
+    mode === "ask"
+      ? "Available read-only tools on `codemode`:"
+      : "Available core tools on `codemode`:";
+  const guidance =
+    mode === "ask"
+      ? "This is read-only (Ask) mode. Write, shell, destructive, and unclassified tools are not advertised and cannot be called."
+      : "Specialized tools (git, GitHub, MCP, LSP, web, browser, memory, environment, and advanced tools) are not listed here. Use `await codemode.searchTools(query)` or `await codemode.describe(name)` to discover them, then call `codemode.<toolName>(...)` directly.";
+
   return [
     "Execute an async JavaScript arrow function against the `codemode` tools API.",
     "Do NOT use TypeScript syntax, and do NOT define named functions.",
     "Call `await codemode.describe(name)` or `await codemode.searchTools(query)` to inspect full parameter schemas/descriptions when needed.",
     "",
-    "Available tools on `codemode`:",
+    header,
     index,
     "",
+    guidance,
     'Example: async () => { const r = await codemode.read_file({ path: "package.json" }); return r; }',
   ].join("\n");
 }

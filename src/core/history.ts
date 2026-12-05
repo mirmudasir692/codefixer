@@ -1,13 +1,9 @@
-import { exec } from "node:child_process";
 import crypto from "node:crypto";
 import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
 import type { Checkpoint, FileSnapshot, HistoryService, RevertResult } from "../types/index.js";
-import { assertInsideProject, parseJsonWithSchema } from "../utils/index.js";
-
-const execAsync = promisify(exec);
+import { assertInsideProject, parseJsonWithSchema, runGit } from "../utils/index.js";
 
 const FileSnapshotSchema = z.object({
   path: z.string(),
@@ -236,8 +232,9 @@ export class HistoryManager implements HistoryService {
 
   public async isGitRepo(): Promise<boolean> {
     try {
-      const { stdout } = await execAsync("git rev-parse --is-inside-work-tree", {
+      const stdout = await runGit(["rev-parse", "--is-inside-work-tree"], {
         cwd: this.rootDir,
+        rootDir: this.rootDir,
       });
       return stdout.trim() === "true";
     } catch {
@@ -245,16 +242,19 @@ export class HistoryManager implements HistoryService {
     }
   }
 
-  public async gitCommitCheckpoint(message: string): Promise<string | null> {
+  public async gitCommitCheckpoint(message: string, paths: string[] = []): Promise<string | null> {
+    if (paths.length === 0) return null;
     if (!(await this.isGitRepo())) return null;
     try {
-      await execAsync("git add -A", { cwd: this.rootDir });
-      const { stdout } = await execAsync(
-        `git commit -m "codefixer checkpoint: ${message}" --no-verify`,
-        {
-          cwd: this.rootDir,
-        },
-      );
+      await runGit(["add", "--", ...paths], { cwd: this.rootDir, rootDir: this.rootDir });
+      await runGit(["commit", "-m", `codefixer checkpoint: ${message}`, "--", ...paths], {
+        cwd: this.rootDir,
+        rootDir: this.rootDir,
+      });
+      const stdout = await runGit(["rev-parse", "HEAD"], {
+        cwd: this.rootDir,
+        rootDir: this.rootDir,
+      });
       return stdout.trim();
     } catch {
       return null;

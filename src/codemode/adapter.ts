@@ -5,7 +5,9 @@ import {
   extractToolDescription,
   extractToolInputSchema,
   getCodemodeHook,
+  isToolAllowedInMode,
   logger,
+  type ToolMode,
 } from "../utils/index.js";
 
 export const DIRECT_CONTROL_TOOLS = new Set(["finish", "ask_user", "notify_user"]);
@@ -13,11 +15,13 @@ export const DIRECT_CONTROL_TOOLS = new Set(["finish", "ask_user", "notify_user"
 export function buildCodemodeToolDescriptors(
   exclude: Set<string> = DIRECT_CONTROL_TOOLS,
   toolRegistry: ToolRegistryService = registry,
+  mode: ToolMode = "build",
 ): JsonSchemaExecutableToolDescriptors {
   const descriptors: JsonSchemaExecutableToolDescriptors = {};
 
   for (const [name, tool] of Object.entries(toolRegistry.getMap())) {
     if (exclude.has(name)) continue;
+    if (!isToolAllowedInMode(name, mode)) continue;
 
     const inputSchema = extractToolInputSchema(tool);
     if (!inputSchema) continue;
@@ -75,15 +79,16 @@ export function buildCodemodeToolDescriptors(
     execute: async (input: Record<string, unknown> | string) => {
       const query = (typeof input === "string" ? input : String(input?.query ?? "")).toLowerCase();
       const matches = Object.entries(descriptors)
-        .filter(([toolName, desc]) => {
-          if (toolName === "describe" || toolName === "searchTools") return false;
-          return (
-            toolName.toLowerCase().includes(query) ||
-            (desc.description ?? "").toLowerCase().includes(query)
-          );
+        .filter(([toolName]) => toolName !== "describe" && toolName !== "searchTools")
+        .map(([toolName, desc]) => {
+          const nameMatch = toolName.toLowerCase().includes(query);
+          const descriptionMatch = (desc.description ?? "").toLowerCase().includes(query);
+          return { toolName, desc, score: nameMatch ? 2 : descriptionMatch ? 1 : 0 };
         })
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score)
         .slice(0, 10)
-        .map(([toolName, desc]) => ({
+        .map(({ toolName, desc }) => ({
           name: toolName,
           description: desc.description ?? "",
           inputSchema: desc.inputSchema,

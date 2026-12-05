@@ -31,8 +31,9 @@ for (let i = 0; i < args.length; i++) {
     continue;
   }
 
-  if (arg === "--read-only") {
+  if (arg === "--read-only" || arg === "--ask") {
     permissionMode = "read-only";
+    continue;
   }
 }
 

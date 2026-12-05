@@ -821,6 +821,9 @@ export async function startRepl(options?: {
 }): Promise<void> {
   resetSession();
   configurePermissions({ mode: options?.permissionMode ?? "default" });
+  // The agent is created at module import time, before the CLI permission mode is known.
+  // Rebuild so Ask (read-only) mode gets the restricted tool surface, not just runtime denial.
+  rebuildCodeAgent();
   await initActiveModel();
   void initMcpInBackground();
   if (options?.permissionMode === "yolo") {

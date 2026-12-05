@@ -36,7 +36,6 @@ const MUTATING_TOOLS = new Set([
   "replace_lines",
   "delete_file",
   "move_file",
-  "rename_file",
   "copy_file",
   "apply_patch",
   "multi_edit",
@@ -45,6 +44,22 @@ const MUTATING_TOOLS = new Set([
   "rename_symbol",
   "format_file",
 ]);
+
+const MAX_REPO_MUTATIONS = 2;
+
+function repoMutationKey(toolName: string, args: unknown): string | null {
+  if (toolName === "git_commit") return "git_commit";
+  if (!args || typeof args !== "object") return null;
+
+  const action = (args as { action?: unknown }).action;
+  if (toolName === "git_branch" && (action === "create" || action === "switch")) {
+    return `git_branch:${String(action)}`;
+  }
+  if (toolName === "git_worktree" && (action === "add" || action === "remove")) {
+    return `git_worktree:${String(action)}`;
+  }
+  return null;
+}
 
 function composePromptHistory(
   projectContext: string,
@@ -230,6 +245,7 @@ export async function runTurn(
   const executedCalls = new Map<string, string>();
   const mutationCounts = new Map<string, number>();
   const changedFiles = new Set<string>();
+  let repoMutations = 0;
   const wantsChange =
     /\b(write|create|add|edit|change|modify|fix|implement|refactor|update|remove|delete|rename)\b/i.test(
       userInput,
@@ -243,6 +259,7 @@ export async function runTurn(
       if (stage === "before" && fatalErrors.length > 0) {
         throw new Error(`Aborted: ${fatalErrors[0]}`);
       }
+      const repoKey = repoMutationKey(toolName, toolArgs);
       if (stage === "after") {
         const failure = extractToolError(result);
         if (failure) {
@@ -253,6 +270,17 @@ export async function runTurn(
           }
           return;
         }
+        const outObj = result as { ok?: boolean } | null;
+        if (repoKey && outObj?.ok !== false) {
+          repoMutations++;
+        }
+      }
+      if (stage === "before" && repoKey && repoMutations >= MAX_REPO_MUTATIONS) {
+        stopReason = "mutation-limit";
+        throw new Error(
+          `[${toolName} BLOCKED] ${repoMutations} repository-state changes already ran in this turn. ` +
+            "Stop and summarize what was done.",
+        );
       }
       if (!MUTATING_TOOLS.has(toolName)) return;
       const targetPath = mutationPath(toolArgs);
@@ -383,6 +411,12 @@ export async function runTurn(
         if (used >= MAX_FILE_MUTATIONS) stopReason = "mutation-limit";
       }
 
+      for (const call of response.toolCalls) {
+        if (!repoMutationKey(call.name, safeParse(call.args))) continue;
+        repoMutations++;
+        if (repoMutations >= MAX_REPO_MUTATIONS) stopReason = "mutation-limit";
+      }
+
       if (fatalErrors.length > 0) stopReason = "tool-error";
 
       if (hasFinish || stopReason === "mutation-limit" || stopReason === "tool-error") {
@@ -466,6 +500,18 @@ export async function runTurn(
         continue;
       }
 
+      const repoKey = repoMutationKey(call.name, args);
+
+      if (repoKey && repoMutations >= MAX_REPO_MUTATIONS) {
+        blocked = true;
+        const msg =
+          `[${call.name} BLOCKED] ${repoMutations} repository-state changes already ran in this turn. ` +
+          "Stop and summarize what was done.";
+        logger.warn(msg);
+        results.push(msg);
+        continue;
+      }
+
       if (MUTATING_TOOLS.has(call.name)) {
         const targetPath = mutationPath(args);
         const used = mutationCounts.get(targetPath) ?? 0;
@@ -506,6 +552,10 @@ export async function runTurn(
             repoMapper.invalidate(targetPath);
             markProjectContextDirty();
           }
+        }
+        if (repoKey && outObj?.ok !== false) {
+          repoMutations++;
+          if (repoMutations >= MAX_REPO_MUTATIONS) stopReason = "mutation-limit";
         }
         results.push(`[${call.name} result]\n${serializedOut}`);
       } catch (e: unknown) {

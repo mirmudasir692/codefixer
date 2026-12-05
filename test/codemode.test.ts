@@ -1,7 +1,14 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { LocalVmExecutor, createCodemodeTools } from "../src/codemode/index.js";
-import { extractToolError, runWithCodemodeHook, toolCallKey } from "../src/utils/index.js";
+import {
+  extractToolError,
+  isCoreTool,
+  isToolAllowedInMode,
+  runWithCodemodeHook,
+  toolCallKey,
+  toolModeForPermissionMode,
+} from "../src/utils/index.js";
 
 describe("codemode utils", () => {
   test("extractToolError detects ok: false results", () => {
@@ -122,6 +129,106 @@ describe("createCodemodeTools", () => {
     assert.equal(payload.error ?? null, null);
     assert.equal(payload.result?.ok, true);
     assert.deepEqual(payload.result?.result, { described: true, foundAny: true });
+  });
+
+  test("Ask mode advertises only read-only tools", () => {
+    const { codemodeTool } = createCodemodeTools({ mode: "ask" });
+    const description = codemodeTool.description ?? "";
+
+    assert.ok(description.includes("read-only (Ask) mode"));
+    assert.ok(description.includes("read_file("));
+    assert.ok(description.includes("grep("));
+    assert.ok(description.includes("git_status("));
+
+    for (const hidden of ["write_file", "edit_file", "run_shell", "git_commit", "git_worktree"]) {
+      assert.ok(
+        !description.includes(`${hidden}(`),
+        `Ask mode surface should not advertise ${hidden}`,
+      );
+    }
+  });
+
+  test("Ask mode blocks write tools in the sandbox and search", async () => {
+    const { codemodeTool } = createCodemodeTools({ mode: "ask" });
+    const raw = await codemodeTool.execute({
+      id: "test-ask-surface",
+      name: "codemode",
+      args: JSON.stringify({
+        code: `async () => {
+          const found = await codemode.searchTools("write_file");
+          return { foundNames: found.matches.map((m) => m.name) };
+        }`,
+      }),
+    });
+
+    const payload = raw as {
+      result?: { ok: boolean; result: { foundNames: string[] } };
+      error?: unknown;
+    };
+    assert.equal(payload.error ?? null, null);
+    assert.equal(payload.result?.ok, true);
+    assert.deepEqual(payload.result?.result.foundNames, []);
+
+    const writeAttempt = await codemodeTool.execute({
+      id: "test-ask-write",
+      name: "codemode",
+      args: JSON.stringify({
+        code: `async () => await codemode.write_file({ path: "x.txt", content: "no" })`,
+      }),
+    });
+    const writePayload = writeAttempt as { result?: { ok: boolean } };
+    assert.equal(writePayload.result?.ok, false);
+  });
+
+  test("Build mode lists core tools but keeps specialized tools discoverable", async () => {
+    const { codemodeTool } = createCodemodeTools({ mode: "build" });
+    const description = codemodeTool.description ?? "";
+
+    assert.ok(description.includes("Available core tools"));
+    assert.ok(description.includes("read_file("));
+    assert.ok(description.includes("edit_file("));
+    assert.ok(description.includes("searchTools"));
+    assert.ok(!description.includes("git_commit("));
+    assert.ok(!description.includes("web_search("));
+
+    const raw = await codemodeTool.execute({
+      id: "test-build-discovery",
+      name: "codemode",
+      args: JSON.stringify({
+        code: `async () => {
+          const info = await codemode.describe("git_commit");
+          const found = await codemode.searchTools("commit");
+          return {
+            described: info.ok && Boolean(info.inputSchema),
+            foundAny: found.matches.some((m) => m.name === "git_commit"),
+          };
+        }`,
+      }),
+    });
+
+    const payload = raw as {
+      result?: { ok: boolean; result: { described: boolean; foundAny: boolean } };
+      error?: unknown;
+    };
+    assert.equal(payload.error ?? null, null);
+    assert.equal(payload.result?.ok, true);
+    assert.deepEqual(payload.result?.result, { described: true, foundAny: true });
+  });
+
+  test("maps permission modes to tool modes", () => {
+    assert.equal(toolModeForPermissionMode("read-only"), "ask");
+    assert.equal(toolModeForPermissionMode("default"), "build");
+    assert.equal(toolModeForPermissionMode("yes"), "build");
+    assert.equal(toolModeForPermissionMode("yolo"), "build");
+
+    assert.equal(isToolAllowedInMode("read_file", "ask"), true);
+    assert.equal(isToolAllowedInMode("write_file", "ask"), false);
+    assert.equal(isToolAllowedInMode("run_shell", "ask"), false);
+    assert.equal(isToolAllowedInMode("git_commit", "ask"), false);
+    assert.equal(isToolAllowedInMode("call_mcp_tool", "ask"), false);
+    assert.equal(isToolAllowedInMode("write_file", "build"), true);
+    assert.equal(isCoreTool("read_file"), true);
+    assert.equal(isCoreTool("git_commit"), false);
   });
 
   test("executes registered tools inside sandbox and triggers turn hook", async () => {

@@ -35,5 +35,5 @@ export interface HistoryService {
   revertFile(filePath: string): Promise<RevertResult>;
   listCheckpoints(limit?: number): Promise<Checkpoint[]>;
   isGitRepo(): Promise<boolean>;
-  gitCommitCheckpoint(message: string): Promise<string | null>;
+  gitCommitCheckpoint(message: string, paths?: string[]): Promise<string | null>;
 }

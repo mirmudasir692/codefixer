@@ -9,5 +9,6 @@ export * from "./lsp.js";
 export * from "./outline.js";
 export * from "./diff.js";
 export * from "./permissions/index.js";
+export * from "./toolModes.js";
 export * from "./tokens.js";
 export * from "./eval.js";

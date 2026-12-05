@@ -23,9 +23,10 @@ export function createCodemodeTools(
   options: CreateCodemodeBundleOptions = {},
   toolRegistry: ToolRegistryService = registry,
 ): CodemodeBundle {
+  const mode = options.mode ?? "build";
   const executor = new LocalVmExecutor({ timeoutMs: options.timeoutMs });
-  const descriptors = buildCodemodeToolDescriptors(DIRECT_CONTROL_TOOLS, toolRegistry);
-  const description = buildCodemodeDescription(descriptors);
+  const descriptors = buildCodemodeToolDescriptors(DIRECT_CONTROL_TOOLS, toolRegistry, mode);
+  const description = buildCodemodeDescription(descriptors, mode);
   const browserCodeTool = createBrowserCodeTool({
     tools: descriptors,
     executor,

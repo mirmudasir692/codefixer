@@ -38,7 +38,8 @@ Codefixer inspects your repository, answers complex architectural questions, and
 - **Zero-Dependency Terminal UI (TUI)**: Full-screen interactive terminal interface featuring real-time spinner feedback, formatted conversational history, status bar, and collapsible sidebar.
 - **`@` Path Mentions**: Type `@` to autocomplete project files and directories, automatically attaching targeted file content as context.
 - **Zero-Risk File Mutations**: Built-in snapshotting before any file creation, edit, or deletion. Roll back individual files, recent changes, or entire conversation turns anytime with `/undo` and `/revert`.
-- **Microkernel Architecture**: Pluggable tool registry with safe filesystem tools (`read_file`, `write_file`, `edit_file`, `insert_file`, `replace_lines`, `delete_file`), sandboxed shell execution (`run_shell`), and task completion (`finish`).
+- **Microkernel Architecture**: Pluggable tool registry with safe filesystem tools (`read_file`, `write_file`, `edit_file`, `insert_file`, `replace_lines`, `delete_file`), allowlisted structured git tools (`git_status`, `git_diff`, `git_log`, `git_blame`, `git_branch`, `git_commit`, `git_worktree`), sandboxed shell execution (`run_shell`), and task completion (`finish`).
+- **Mode-Based Tool Loading**: Ask (read-only) mode advertises only read-only tools, while Build mode keeps the prompt small by listing core tools and exposing specialized tools on demand through `searchTools` and `describe`.
 
 ---
 
@@ -260,14 +261,21 @@ Codefixer asks before tools that can modify your project or run commands. Write,
 
 Pass one of these flags when starting Codefixer:
 
-| Flag          | Behavior                                                                     |
-| ------------- | ---------------------------------------------------------------------------- |
-| `--read-only` | Denies all writes and command execution; read-only tools still work          |
-| `--yes`, `-y` | Allows writes and execution without prompting; destructive actions still ask |
-| `--yolo`      | Allows everything, including destructive actions                             |
-| _(default)_   | Asks before each gated action                                                |
+| Flag                   | Behavior                                                                     |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `--read-only`, `--ask` | Denies all writes and command execution; read-only tools still work          |
+| `--yes`, `-y`          | Allows writes and execution without prompting; destructive actions still ask |
+| `--yolo`               | Allows everything, including destructive actions                             |
+| _(default)_            | Asks before each gated action                                                |
 
 When no interactive terminal is available, pending requests are denied. Use `--yes`, `--yolo`, or a permission rule to allow them.
+
+### Ask vs Build Tool Loading
+
+- **Ask mode** (`--read-only` / `--ask`) maps to a read-only tool surface. Write, shell, process, SQL, package-install, GitHub, MCP, and other unclassified tools are removed from the advertised `codemode` surface, not merely denied at execution time.
+- **Build mode** (default, `--yes`, `--yolo`) keeps every tool callable but lists only core tools in the prompt. Specialized tools (git commit/worktree, GitHub, MCP, LSP, web, browser, memory, and advanced tools) are discovered on demand with `searchTools(query)` or `describe(name)`.
+
+The agent is rebuilt when the startup permission mode is applied so the tool surface matches the selected mode.
 
 ### Permission Config
 
@@ -340,11 +348,13 @@ src/
 │   ├── kernel.ts      # Turn execution engine, intent routing & tool execution loop
 │   ├── models.ts      # Model configuration store, URL normalization & provider detection
 │   ├── history.ts     # Persistent history snapshot & checkpoint manager
+│   ├── worktree.ts    # Managed git worktree manifest & paths
 │   ├── registry.ts    # Extensible tool registry
 │   └── session.ts     # File read/write session cache
 ├── tools/
 │   ├── fs.ts          # Filesystem tools (list_directory, read_file, write_file, edit_file, etc.)
 │   ├── shell.ts       # Shell tool (run_shell)
+│   ├── git.ts         # Allowlisted structured git tools & worktree management
 │   ├── finish.ts      # Turn termination tool (finish)
 │   └── index.ts       # Tool definitions & exports
 ├── types/             # Domain interfaces (models, history, tools, TUI)
@@ -369,7 +379,18 @@ The agent has access to the following deterministic tools:
 6. `replace_lines`: Replaces ranges of line numbers.
 7. `delete_file`: Deletes files with automatic checkpointing.
 8. `run_shell`: Executes test runs, linting, and shell commands.
-9. `finish`: Concludes multi-step tool turns with a concise summary.
+9. `git_status`: Returns structured branch, upstream, ahead/behind, and change lists.
+10. `git_diff`: Returns per-file additions/deletions and unified patches, optionally staged.
+11. `git_log`: Returns structured commit history with explicit ref and path filters.
+12. `git_blame`: Returns line-level commit, author, and date metadata.
+13. `git_branch`: Lists branches or creates/switches a branch (no deletion).
+14. `git_commit`: Commits explicit paths with a message (no amend, no hooks bypass, no push).
+15. `git_worktree`: Manages isolated worktrees under `.codefixer/worktrees` with dirty-state protection.
+16. `finish`: Concludes multi-step tool turns with a concise summary.
+
+Git tools run allowlisted subcommands through `execFile` argv arrays (never a shell string), reject flag-like refs/paths, and prompt before any repository-state change.
+
+The list above is the core tool set. The registry also exposes code intelligence, LSP, web, browser, memory, environment, process, delegation, GitHub, and MCP tools. In Build mode these are callable and discoverable inside `codemode` via `searchTools(query)` and `describe(name)`; in Ask mode only the read-only subset is advertised.
 
 ---
 

@@ -47,6 +47,15 @@ import { memoryReadTool, memoryWriteTool } from "./memory.js";
 import { repoMapTool } from "./repomap.js";
 import { callMcpToolTool, listMcpToolsTool } from "./mcp.js";
 import { browserConsoleLogsTool, browserOpenTool, browserScreenshotTool } from "./browser.js";
+import {
+  gitStatusTool,
+  gitDiffTool,
+  gitLogTool,
+  gitBlameTool,
+  gitBranchTool,
+  gitCommitTool,
+  gitWorktreeTool,
+} from "./git.js";
 
 // Core File System
 registry.register("list_directory", listDirectoryTool);
@@ -125,6 +134,15 @@ registry.register("browser_open", browserOpenTool);
 registry.register("browser_screenshot", browserScreenshotTool);
 registry.register("browser_console_logs", browserConsoleLogsTool);
 
+// Git
+registry.register("git_status", gitStatusTool);
+registry.register("git_diff", gitDiffTool);
+registry.register("git_log", gitLogTool);
+registry.register("git_blame", gitBlameTool);
+registry.register("git_branch", gitBranchTool);
+registry.register("git_commit", gitCommitTool);
+registry.register("git_worktree", gitWorktreeTool);
+
 export const toolsByName = registry.getMap();
 export const allTools: CallTools = registry.getAll();
 
@@ -187,4 +205,11 @@ export {
   browserOpenTool,
   browserScreenshotTool,
   browserConsoleLogsTool,
+  gitStatusTool,
+  gitDiffTool,
+  gitLogTool,
+  gitBlameTool,
+  gitBranchTool,
+  gitCommitTool,
+  gitWorktreeTool,
 };

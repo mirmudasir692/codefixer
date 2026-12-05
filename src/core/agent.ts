@@ -14,6 +14,8 @@ import {
 import { getActiveTui } from "../ui/tui.js";
 import { logger } from "../utils/logger.js";
 import { detectGitBranches } from "../utils/git.js";
+import { getPermissionMode } from "../utils/permissions/index.js";
+import { toolModeForPermissionMode } from "../utils/toolModes.js";
 
 export let MODEL_ID = process.env.CODEFIXER_MODEL ?? "";
 
@@ -96,18 +98,39 @@ export function createCodeAgent(
   if (!model) {
     throw new Error("No model configured. Please run /configure-model or set CODEFIXER_MODEL.");
   }
-  const { codemodeTool, tools: codemodeTools } = createCodemodeTools({}, toolRegistry);
+  const toolMode = toolModeForPermissionMode(getPermissionMode());
+  const { codemodeTool, tools: codemodeTools } = createCodemodeTools(
+    { mode: toolMode },
+    toolRegistry,
+  );
   toolRegistry.register("codemode", codemodeTool);
   const githubContext = detectGithubRepoContext();
   const { current, defaultBranch } = detectGitBranches();
   const branchRule = defaultBranch
     ? ` The default branch is "${defaultBranch}"${current && current !== defaultBranch ? ` and the current local branch is "${current}"` : ""}. Never guess branch names like "master"; omit sha/ref to use the default branch, or pass a commit SHA returned by an earlier call.`
     : " Never guess branch names; omit sha/ref to use the default branch.";
-  const githubRule = githubContext
-    ? `\n   - For local git history, status, or diffs (e.g. "last git commit", "git log", "git status"), use run_shell with \`git\` commands (e.g. \`git log -n 1\`). Use GitHub tools only for remote GitHub data (PRs, issues, remote commits, reviews).\n   - This project's GitHub repository is ${githubContext.owner}/${githubContext.repo}. GitHub tools default owner and repo to it, so omit them unless the user names another repository.${branchRule}\n   - For the latest remote GitHub commit: call listCommits({ perPage: 1 }), then getCommit({ ref: <sha from that result> }) for changed files.`
-    : "";
-  const mcpRule = mcpManager.hasConfiguredServers()
-    ? `
+  const modeRule =
+    toolMode === "ask"
+      ? `\n   - This session is in Ask (read-only) mode. Write, edit, delete, shell, process, SQL, package-install, and destructive tools are not available. Inspect the code and answer with findings or recommendations; do not claim to have changed files or run commands.`
+      : "";
+  const toolCapabilityRule =
+    toolMode === "ask"
+      ? "inspect files and search the codebase"
+      : "inspect files, search, edit, run shell/tests, or interact with GitHub";
+  const gitRule =
+    toolMode === "ask"
+      ? `\n   - For local git status, diffs, history, or blame, use git_status, git_diff, git_log, or git_blame. Branch, commit, and worktree tools are unavailable in Ask mode.`
+      : `\n   - For local git status, diffs, history, blame, branches, commits, or worktrees, use the dedicated git tools: ` +
+        `git_status, git_diff, git_log, git_blame, git_branch, git_commit, git_worktree. They return structured output and enforce safe allowlisted commands. ` +
+        `Use run_shell with a plain \`git\` command only for operations those tools do not cover. ` +
+        `Never force-push, reset --hard, clean -fd, rebase, or amend history unless the user explicitly asks and confirms.`;
+  const githubRule =
+    toolMode === "build" && githubContext
+      ? `\n   - Use GitHub tools only for remote GitHub data (PRs, issues, remote commits, reviews).\n   - This project's GitHub repository is ${githubContext.owner}/${githubContext.repo}. GitHub tools default owner and repo to it, so omit them unless the user names another repository.${branchRule}\n   - For the latest remote GitHub commit: call listCommits({ perPage: 1 }), then getCommit({ ref: <sha from that result> }) for changed files.`
+      : "";
+  const mcpRule =
+    toolMode === "build" && mcpManager.hasConfiguredServers()
+      ? `
 === MCP DISCOVERY PROTOCOL ===
 MCP servers are NOT connected at startup. You must discover and connect on demand.
 Never assume a server or tool exists. Never call call_mcp_tool with a server you have not seen in a catalog or cache result in this session.
@@ -141,7 +164,7 @@ RULES
 - Prefer cache search (STEP 2) when the catalog shows more than 20 servers.
 - If a server has lastError set, do not retry it in this turn.
 - Server name, not tool name, is the unit of connection.`
-    : "";
+      : "";
 
   return llm.defineCall<{
     history: string;
@@ -183,12 +206,12 @@ CRITICAL RULES:
    - Be direct, professional, and accurate.
 
 4. Tool Rules (Code Mode):
-   - Use the \`codemode\` tool to write an async JavaScript arrow function that calls \`codemode.<toolName>(...)\` to inspect files, search, edit, run shell/tests, or interact with GitHub.
+   - Use the \`codemode\` tool to write an async JavaScript arrow function that calls \`codemode.<toolName>(...)\` to ${toolCapabilityRule}.
    - Batch related operations (e.g. \`glob\` + \`read_many_files\` or \`grep\` + \`edit_file\`) inside a single \`codemode\` script and \`return\` only the concise result you need.
    - Read a file once; do not repeatedly read the same file.
    - Use strict JSON arguments for tool calls.
    - When the user asks an informational question, answer in plain text after gathering context with \`codemode\`.
-   - Never invent placeholder arguments such as "user", "repo", or "master" for owner, repo, dates, or IDs.${githubRule}${mcpRule}
+   - Never invent placeholder arguments such as "user", "repo", or "master" for owner, repo, dates, or IDs.${modeRule}${gitRule}${githubRule}${mcpRule}
    - If you are unsure of a tool's arguments, call \`codemode.describe(name)\` or \`codemode.searchTools(query)\` first.
    - If a tool returns ok: false, do not repeat the same call. Fix the arguments, or if it is an authentication or configuration error, stop and tell the user exactly how to fix it.
    - When code changes are complete and verified, call finish with a concise summary.
