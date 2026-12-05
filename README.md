@@ -1,285 +1,350 @@
 # Codefixer
 
-A fast, autonomous terminal coding assistant powered by [Mirascope](https://mirascope.com).
+[![CI](https://github.com/mirmudasir692/codefixer/actions/workflows/ci.yml/badge.svg)](https://github.com/mirmudasir692/codefixer/actions/workflows/ci.yml)
+[![Node](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![License: ISC](https://img.shields.io/badge/license-ISC-blue.svg)](LICENSE)
 
-Codefixer inspects your repository, answers complex architectural questions, and executes surgical code modifications directly in your terminal. It features a pluggable microkernel architecture, zero-risk persistent file checkpoints, and full support for any OpenAI-compatible LLM provider (Ollama, OpenAI, Groq, OpenRouter, Together, DeepSeek, and more).
+Codefixer is a terminal coding agent powered by [Mirascope](https://mirascope.com). It inspects your repository, answers architectural questions, and makes targeted code changes with approval gates, persistent checkpoints, and a mode-aware tool surface.
 
----
+It works with any OpenAI-compatible model endpoint, including local Ollama, LM Studio, and vLLM, plus hosted providers such as OpenAI, Groq, OpenRouter, Together, and DeepSeek.
 
-## Table of Contents
+```text
+❯ Fix the failing parser test and show me the diff
 
-- [Features](#features)
-- [Prerequisites](#prerequisites)
-- [Installation & Setup](#installation--setup)
-- [Configuring LLM Providers & Models](#configuring-llm-providers--models)
-  - [Adding a Model (`/configure-model`)](#adding-a-model-configure-model)
-  - [Choosing an Active Model (`/models`)](#choosing-an-active-model-models)
-  - [Common Provider Examples](#common-provider-examples)
-- [Terminal Interface (TUI)](#terminal-interface-tui)
-  - [Keyboard Shortcuts](#keyboard-shortcuts)
-  - [Slash Command Autocomplete](#slash-command-autocomplete)
-  - [`@` File & Directory Mentions](#-file--directory-mentions)
-- [CLI Commands Reference](#cli-commands-reference)
-- [Permissions & Safety](#permissions--safety)
-  - [Permission Modes](#permission-modes)
-  - [Permission Config](#permission-config)
-  - [Diff Previews](#diff-previews)
-- [Persistent History Management](#persistent-history-management)
-  - [How It Works](#how-it-works)
-  - [Rollback Examples](#rollback-examples)
-- [Architecture & Tools](#architecture--tools)
-- [Development & Testing](#development--testing)
+⚡ codemode: grep → read_file → edit_file → run_tests → git_diff
+✓ 14 tests passed · changed src/parser.ts (+8 -3)
+```
 
 ---
 
-## Features
+## Contents
 
-- **Provider Agnostic**: Use any local LLM (via Ollama, LM Studio, vLLM) or cloud API (OpenAI, Groq, OpenRouter, DeepSeek). Configure endpoints and credentials directly from the CLI.
-- **Zero-Dependency Terminal UI (TUI)**: Full-screen interactive terminal interface featuring real-time spinner feedback, formatted conversational history, status bar, and collapsible sidebar.
-- **`@` Path Mentions**: Type `@` to autocomplete project files and directories, automatically attaching targeted file content as context.
-- **Zero-Risk File Mutations**: Built-in snapshotting before any file creation, edit, or deletion. Roll back individual files, recent changes, or entire conversation turns anytime with `/undo` and `/revert`.
-- **Microkernel Architecture**: Pluggable tool registry with safe filesystem tools (`read_file`, `write_file`, `edit_file`, `insert_file`, `replace_lines`, `delete_file`), allowlisted structured git tools (`git_status`, `git_diff`, `git_log`, `git_blame`, `git_branch`, `git_commit`, `git_worktree`), sandboxed shell execution (`run_shell`), and task completion (`finish`).
-- **Mode-Based Tool Loading**: Ask (read-only) mode advertises only read-only tools, while Build mode keeps the prompt small by listing core tools and exposing specialized tools on demand through `searchTools` and `describe`.
+- [Why Codefixer](#why-codefixer)
+- [Architecture at a glance](#architecture-at-a-glance)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Models and providers](#models-and-providers)
+- [How a turn works](#how-a-turn-works)
+- [Ask vs Build](#ask-vs-build)
+- [Permissions and safety](#permissions-and-safety)
+- [Checkpoints, undo, and revert](#checkpoints-undo-and-revert)
+- [Tools](#tools)
+- [Sessions, memory, and context](#sessions-memory-and-context)
+- [MCP bridge](#mcp-bridge)
+- [Evaluation harness](#evaluation-harness)
+- [CLI and REPL reference](#cli-and-repl-reference)
+- [Development](#development)
+- [Project layout](#project-layout)
+- [Troubleshooting](#troubleshooting)
+- [Documentation](#documentation)
+- [License](#license)
 
 ---
 
-## Prerequisites
+## Why Codefixer
 
-- **Node.js**: Version `>= 22.0.0`
-- **An LLM Provider** of your choice:
-  - **Local (Ollama)**: Running locally on `http://localhost:11434`
-  - **Cloud API**: OpenAI, Groq, OpenRouter, Anthropic, Together, etc.
+- **Inspects before it edits.** The agent combines `glob`, `grep`, `file_outline`, `repo_map`, and LSP queries before touching code.
+- **Safe by default.** Mutations are approval-gated and snapshotted. `--read-only` / `--ask` removes write and shell tools from the advertised surface entirely.
+- **Model agnostic.** Configure any OpenAI-compatible endpoint from inside the REPL; switch models without restarting.
+- **Mode-aware tool loading.** Build mode lists core tools and discovers specialized tools on demand. Ask mode advertises only read-only tools.
+- **Structured git.** Dedicated `git_status`, `git_diff`, `git_log`, `git_blame`, `git_branch`, `git_commit`, and `git_worktree` tools run allowlisted subcommands through `execFile` argv arrays, never a shell string.
+- **Zero-risk rollback.** Every file mutation is checkpointed by SHA-256. Use `/undo` or `/revert` at any time.
+- **Extensible.** The registry exposes 98 tools with the default GitHub presets, including GitHub, MCP, LSP, web, browser, memory, and code-intelligence tools.
+- **Measurable.** A built-in evaluation harness runs tasks in isolated workspaces and compares models on pass rate, rounds, tokens, and tool accuracy.
 
 ---
 
-## Installation & Setup
+## Architecture at a glance
 
-### Option 1: Install Globally via GitHub (Recommended)
+```mermaid
+flowchart LR
+  U["User"] --> CLI["CLI / TUI"]
+  CLI --> REPL["REPL event loop"]
+  REPL --> K["Kernel"]
+  K --> A["Agent<br/>Mirascope"]
+  A --> CM["Codemode sandbox"]
+  CM --> R["Tool registry"]
+  R --> FS["Filesystem"]
+  R --> SH["Shell + process"]
+  R --> GIT["Structured git"]
+  R --> INT["Search + LSP"]
+  R --> WEB["Web + browser"]
+  R --> GH["GitHub"]
+  R --> MCP["MCP"]
+  K --> H["Checkpoints + sessions"]
+  K --> CTX["Project context<br/>repo map + memory"]
+```
 
-You can install Codefixer directly from GitHub using npm:
+The kernel is intentionally small: it assembles context, calls the model, executes tools, enforces limits, and records metrics. Capabilities live in independently registered tools.
+
+For internals, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## Requirements
+
+- **Node.js `>= 22`**
+- **An OpenAI-compatible model endpoint**
+  - Local: Ollama on `http://localhost:11434`
+  - Hosted: OpenAI, Groq, OpenRouter, Together, DeepSeek, or another compatible gateway
+- **Git** for the structured git tools
+- Optional toolchains
+  - TypeScript LSP: `npm install -g typescript-language-server typescript`
+  - Python LSP: `npm install -g pyright`
+  - Go LSP: `go install golang.org/x/tools/gopls@latest`
+  - Rust LSP: `rustup component add rust-analyzer`
+  - Browser tools use Playwright's headless Chromium
+
+Codefixer is designed to run on Linux, macOS, and Windows terminals. In non-TTY environments it falls back to a plain readline loop.
+
+---
+
+## Installation
+
+### Global install from GitHub
 
 ```bash
 npm install -g github:mirmudasir692/codefixer --allow-git=all
-```
-
-> **Note**: Modern npm versions (v10+ / Node 22) disable git package fetching by default. The `--allow-git=all` flag allows npm to install from GitHub. You can also run `npm config set allow-git=all` once to enable it permanently.
-
-Now you can run Codefixer from **any project or directory**:
-
-```bash
 codefixer
 ```
 
-To update to the latest version anytime:
+Modern npm versions disable git package fetching by default. The `--allow-git=all` flag enables it, or set it once:
 
 ```bash
-npm install -g github:mirmudasir692/codefixer --allow-git=all
+npm config set allow-git=all
 ```
 
----
-
-### Option 2: Run Instantly with `npx` (Zero Install)
-
-Run Codefixer directly in any folder without installing it permanently:
+### Run without installing
 
 ```bash
 npx --allow-git=all github:mirmudasir692/codefixer
 ```
 
+### Local development
+
+```bash
+git clone https://github.com/mirmudasir692/codefixer.git
+cd codefixer
+npm install
+npm run build
+npm link
+codefixer
+```
+
+Or run directly with `tsx`:
+
+```bash
+npm run dev
+```
+
 ---
 
-### Option 3: Local Development Setup
+## Quick start
 
-1. **Clone the repository**:
-
-   ```bash
-   git clone https://github.com/mirmudasir692/codefixer.git
-   cd codefixer
-   ```
-
-2. **Install dependencies**:
+1. Start Codefixer inside a project:
 
    ```bash
-   npm install
-   ```
-
-3. **Build TypeScript**:
-
-   ```bash
-   npm run build
-   ```
-
-4. **Link globally for local development**:
-
-   ```bash
-   npm link
-   # now 'codefixer' command points to your local repo!
-   ```
-
-5. **Start Codefixer**:
-   ```bash
+   cd ~/my-project
    codefixer
-   # or run directly with tsx:
-   npm run dev
    ```
 
----
+2. Configure a model:
 
-## Configuring LLM Providers & Models
+   ```text
+   ❯ /configure-model
+   Model URL: http://localhost:11434/v1
+   API Key: (leave blank for local)
+   Model Name: qwen2.5-coder:7b
+   ```
 
-Codefixer is decoupled from any hardcoded model. You can configure multiple models and switch between them anytime.
+3. Ask a question or request a change:
 
-### Adding a Model (`/configure-model`)
+   ```text
+   ❯ Explain how authentication works in this project
+   ❯ Fix the failing test in src/parser.ts without editing the test file
+   ❯ Refactor logger setup into src/logging/ and update all imports
+   ```
 
-Run `/configure-model` inside the REPL. You will be prompted for:
+4. Review approvals, then verify the result:
 
-1. **Model URL**: The API base URL (e.g. `http://localhost:11434/v1` or `https://api.openai.com/v1`). If `/v1` is omitted, Codefixer normalizes it automatically.
-2. **API Key**: Your API key (leave blank for local Ollama models).
-3. **Model Name**: The model identifier (e.g. `qwen2.5-coder:7b`, `gpt-4o`, `llama3.3:70b`).
+   ```text
+   ❯ /history
+   ❯ /undo
+   ```
 
-```text
-> /configure-model
+Useful first commands:
 
---- Configure Model ---
-Model URL (e.g. http://localhost:11434/v1 or https://api.openai.com/v1): http://localhost:11434/v1
-API Key (leave blank if not required):
-Model Name (e.g. qwen2.5:7b, gpt-4o): qwen2.5-coder:7b
-
-✓ Model "qwen2.5-coder:7b" configured and saved successfully!
-Choose it anytime using /models or /models qwen2.5-coder:7b
-```
-
-Models are saved persistently in `~/.codefixer/models.json` (or the path set by `CODEFIXER_MODELS_PATH`).
-
-### Choosing an Active Model (`/models`)
-
-Run `/models` to view all saved models:
-
-```text
-> /models
-
-Configured Models:
-  1. qwen2.5-coder:7b (http://localhost:11434/v1) [active]
-  2. gpt-4o (https://api.openai.com/v1)
-  3. deepseek-coder (https://api.deepseek.com/v1)
-
-Select a model (1-3 or name, or press Enter to cancel): 2
-
-✓ Switched model to gpt-4o (https://api.openai.com/v1)
-```
-
-You can also switch directly by number or name:
-
-```text
-> /models 1
-> /models gpt-4o
-```
-
-### Common Provider Examples
-
-| Provider           | Endpoint URL                     | API Key     | Model Name Example                |
-| ------------------ | -------------------------------- | ----------- | --------------------------------- |
-| **Ollama (Local)** | `http://localhost:11434/v1`      | _(blank)_   | `qwen2.5-coder:7b`, `llama3.2:3b` |
-| **OpenAI**         | `https://api.openai.com/v1`      | `sk-...`    | `gpt-4o`, `gpt-4o-mini`           |
-| **Groq**           | `https://api.groq.com/openai/v1` | `gsk_...`   | `llama-3.3-70b-versatile`         |
-| **OpenRouter**     | `https://openrouter.ai/api/v1`   | `sk-or-...` | `anthropic/claude-3.5-sonnet`     |
-| **DeepSeek**       | `https://api.deepseek.com/v1`    | `sk-...`    | `deepseek-chat`, `deepseek-coder` |
-
-> **Environment Variable Override**: You can also launch Codefixer with a specific model directly via `CODEFIXER_MODEL=ollama/qwen2.5:7b npm start`.
+| Command            | Purpose                           |
+| ------------------ | --------------------------------- |
+| `/help`            | Show all REPL commands            |
+| `/models`          | List and switch configured models |
+| `/configure-model` | Add a new provider/model          |
+| `/history`         | Inspect checkpoints               |
+| `/undo`            | Revert the latest file change     |
+| `/compact`         | Summarize older session history   |
 
 ---
 
-## Terminal Interface (TUI)
+## Models and providers
 
-When executed in a standard terminal (TTY), Codefixer launches a full-screen interactive interface with zero external GUI or heavy TUI dependencies.
+Codefixer talks to OpenAI-compatible `chat/completions` endpoints. Models are saved in `~/.codefixer/models.json` (override with `CODEFIXER_MODELS_PATH`).
+
+### Common endpoints
+
+| Provider   | Endpoint                         | API key     | Example model             |
+| ---------- | -------------------------------- | ----------- | ------------------------- |
+| Ollama     | `http://localhost:11434/v1`      | blank       | `qwen2.5-coder:7b`        |
+| LM Studio  | `http://localhost:1234/v1`       | blank       | local model name          |
+| vLLM       | `http://localhost:8000/v1`       | optional    | served model name         |
+| OpenAI     | `https://api.openai.com/v1`      | `sk-...`    | `gpt-4o`                  |
+| Groq       | `https://api.groq.com/openai/v1` | `gsk_...`   | `llama-3.3-70b-versatile` |
+| OpenRouter | `https://openrouter.ai/api/v1`   | `sk-or-...` | provider/model            |
+| Together   | `https://api.together.xyz/v1`    | key         | provider/model            |
+| DeepSeek   | `https://api.deepseek.com/v1`    | `sk-...`    | `deepseek-chat`           |
+
+### Switching models
 
 ```text
-╭─────────────────────────────────────────────────────────────────────────────╮
-│ CODEFIXER ● Ready                                      Ctrl+C exit · /help │
-│                                                                             │
-│ ❯ Explain the authentication flow in src/auth.ts                            │
-│ ⚡ read_file(path: "src/auth.ts")                                           │
-│ The authentication system utilizes JWT bearer tokens verified against...     │
-│                                                                             │
-│ ╭─────────────────────────────────────────────────────────────────────────╮ │
-│ │ ❯ Ask Codefixer anything…                                               │ │
-│ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│   Build  ● Ollama · qwen2.5-coder:7b  📁 ~/my-project  ⎇ main  ↑/↓ history  │
-╰─────────────────────────────────────────────────────────────────────────────╯
+❯ /models
+❯ /models 2
+❯ /models qwen2.5-coder:7b
+❯ /model
+❯ /model gpt-4o-mini
 ```
 
-### Keyboard Shortcuts
+`/configure-model` writes the URL, API key, and model name to the local models file. Treat that file as a secret.
 
-| Key                                     | Description                                                  |
-| --------------------------------------- | ------------------------------------------------------------ |
-| <kbd>Enter</kbd>                        | Send input or confirm selected autocomplete item             |
-| <kbd>↑</kbd> / <kbd>↓</kbd>             | Navigate command history or autocomplete suggestions         |
-| <kbd>←</kbd> / <kbd>→</kbd>             | Move input cursor left/right                                 |
-| <kbd>Tab</kbd>                          | Accept top suggestion or autocomplete command / file mention |
-| <kbd>Esc</kbd>                          | Close suggestion box                                         |
-| <kbd>PageUp</kbd> / <kbd>PageDown</kbd> | Scroll conversation transcript history up/down               |
-| <kbd>Ctrl+C</kbd>                       | Clear current line; exit if input is empty                   |
-| <kbd>Ctrl+U</kbd>                       | Clear input line                                             |
-| <kbd>Ctrl+A</kbd> / <kbd>Ctrl+E</kbd>   | Move cursor to beginning / end of line                       |
+### Environment overrides
 
-_(Non-TTY environments, such as CI pipelines or redirected inputs, automatically fall back to a standard readline prompt)._
-
-### Slash Command Autocomplete
-
-Type `/` to instantly display an interactive command palette. As you type (e.g. `/m` or `/con`), suggestions narrow down. Press <kbd>Tab</kbd> or <kbd>Enter</kbd> to autocomplete.
-
-### `@` File & Directory Mentions
-
-Type `@` followed by any path characters (e.g. `@src/core/`) to trigger the file picker. Selecting a file injects an attached context preview into the conversation turn so the agent has immediate access to that file's contents.
+| Variable                    | Purpose                                |
+| --------------------------- | -------------------------------------- |
+| `CODEFIXER_MODEL`           | Start with a model identifier          |
+| `CODEFIXER_MODELS_PATH`     | Alternate `models.json` path           |
+| `CODEFIXER_NUM_CTX`         | Total model context window             |
+| `CODEFIXER_CONTEXT`         | `full`, `memory`, or `off`             |
+| `CODEFIXER_CONTEXT_TOKENS`  | Project-context token budget           |
+| `CODEFIXER_GITHUB_PRESET`   | Comma-separated GitHub tool presets    |
+| `CODEFIXER_MCP_DEBUG`       | Set to `1` for MCP protocol debug logs |
+| `GITHUB_TOKEN` / `GH_TOKEN` | GitHub authentication fallback         |
 
 ---
 
-## CLI Commands Reference
+## How a turn works
 
-| Command            | Usage                   | Description                                                        |
-| ------------------ | ----------------------- | ------------------------------------------------------------------ |
-| `/configure-model` | `/configure-model`      | Interactively configure URL, API key, and name for an LLM provider |
-| `/models`          | `/models [name\|index]` | List saved models and select active model                          |
-| `/model`           | `/model [name]`         | View active model or switch directly                               |
-| `/messages`        | `/messages`             | View numbered conversation messages with file change counters      |
-| `/history`         | `/history`              | View recent file modification checkpoints with hashes & timestamps |
-| `/undo`            | `/undo`                 | Immediately revert the most recent file change                     |
-| `/revert <n>`      | `/revert 2`             | Revert all file changes made from message `n` onward               |
-| `/revert <id>`     | `/revert cp_173169...`  | Roll back repository state to a specific checkpoint ID             |
-| `/revert file`     | `/revert file <path>`   | Restore a specific file to its previous state                      |
-| `/clear`           | `/clear`                | Clear the current conversation transcript                          |
-| `/help`            | `/help`                 | Print all available interactive commands                           |
-| `exit` / `quit`    | `exit`                  | Exit Codefixer                                                     |
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as User
+  participant R as REPL
+  participant K as Kernel
+  participant A as Agent
+  participant C as Codemode
+  participant T as Tool
+  participant P as Permissions
+
+  U->>R: prompt
+  R->>K: runTurn(prompt, history)
+  K->>K: assemble context + @ attachments
+  K->>A: call(history, input)
+  A->>C: codemode(async () => { ... })
+  C->>T: execute(name, args)
+  T->>P: requestApproval() when gated
+  P-->>T: allow or deny
+  T-->>C: result
+  C-->>A: observation
+  A-->>K: next response
+  alt finish called or limit reached
+    K-->>R: TurnResult
+    R-->>U: answer + transcript
+  else more rounds
+    K->>A: resume with observation
+  end
+```
+
+Built-in limits keep a turn bounded:
+
+| Limit                               | Value |
+| ----------------------------------- | ----: |
+| Tool rounds per turn                |    20 |
+| File mutations per turn             |     3 |
+| Repository-state mutations per turn |     2 |
+| Repeated identical failures         |     2 |
+
+Stop reasons are reported in the turn metrics: `round-limit`, `mutation-limit`, `stalled`, or `tool-error`.
 
 ---
 
-## Permissions & Safety
+## Ask vs Build
 
-Codefixer asks before tools that can modify your project or run commands. Write, edit, delete, shell, process, environment, SQL, package-install, and GitHub write tools are all gated.
+```mermaid
+flowchart TD
+  PM["Permission mode"] -->|"read-only / --ask"| ASK["Ask"]
+  PM -->|"default / --yes / --yolo"| BUILD["Build"]
+  ASK --> A1["Only read-only descriptors advertised"]
+  ASK --> A2["Write, shell, destructive, MCP, GitHub hidden"]
+  BUILD --> B1["Core tools listed in prompt"]
+  BUILD --> B2["All tools callable"]
+  B2 --> B3["Specialized tools via searchTools / describe"]
+```
 
-### Permission Modes
+| Mode      | Start with                 | Tool surface         | Behavior                                         |
+| --------- | -------------------------- | -------------------- | ------------------------------------------------ |
+| **Ask**   | `--read-only`, `--ask`     | Read-only tools only | Inspect, explain, plan; no writes or commands    |
+| **Build** | default, `--yes`, `--yolo` | All tools callable   | Read, edit, run commands, commit, use GitHub/MCP |
 
-Pass one of these flags when starting Codefixer:
+In Build mode the prompt lists core tools and exposes specialized tools through discovery:
 
-| Flag                   | Behavior                                                                     |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| `--read-only`, `--ask` | Denies all writes and command execution; read-only tools still work          |
-| `--yes`, `-y`          | Allows writes and execution without prompting; destructive actions still ask |
-| `--yolo`               | Allows everything, including destructive actions                             |
-| _(default)_            | Asks before each gated action                                                |
+```js
+await codemode.searchTools("pull request");
+await codemode.describe("createPullRequest");
+await codemode.createPullRequest({ title: "...", head: "...", base: "main" });
+```
 
-When no interactive terminal is available, pending requests are denied. Use `--yes`, `--yolo`, or a permission rule to allow them.
+The agent is rebuilt after the startup permission mode is applied, so Ask mode gets the restricted surface rather than only runtime denial.
 
-### Ask vs Build Tool Loading
+---
 
-- **Ask mode** (`--read-only` / `--ask`) maps to a read-only tool surface. Write, shell, process, SQL, package-install, GitHub, MCP, and other unclassified tools are removed from the advertised `codemode` surface, not merely denied at execution time.
-- **Build mode** (default, `--yes`, `--yolo`) keeps every tool callable but lists only core tools in the prompt. Specialized tools (git commit/worktree, GitHub, MCP, LSP, web, browser, memory, and advanced tools) are discovered on demand with `searchTools(query)` or `describe(name)`.
+## Permissions and safety
 
-The agent is rebuilt when the startup permission mode is applied so the tool surface matches the selected mode.
+Codefixer asks before tools that can modify your project, run commands, or write to external systems.
 
-### Permission Config
+```mermaid
+flowchart TD
+  A["Tool requests approval"] --> B{"risk is read?"}
+  B -->|yes| ALLOW["allow"]
+  B -->|no| C{"mode"}
+  C -->|"read-only / --ask"| DENY["deny"]
+  C -->|yolo| ALLOW
+  C -->|"yes, non-destructive"| ALLOW
+  C -->|default| D{"tool decision"}
+  D -->|deny| DENY
+  D -->|allow| ALLOW
+  D -->|ask| E{"path rules"}
+  E -->|deny match| DENY
+  E -->|allow match| ALLOW
+  E -->|no match| F{"interactive TTY?"}
+  F -->|no| NONINT["deny"]
+  F -->|yes| G["prompt user"]
+  G -->|approved| ALLOW
+  G -->|rejected| DENY
+```
 
-Permissions are loaded from `~/.codefixer/permissions.json` (global) and `.codefixer/permissions.json` (project). Project rules are tighten-only: they can add `ask` or `deny` decisions, but they cannot add an `allow` decision that the global config did not already grant.
+### Modes
+
+| Flag                   | Behavior                                                                    |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `--read-only`, `--ask` | Deny writes and command execution; read-only tools still work               |
+| `--yes`, `-y`          | Allow writes and execution without prompting; destructive actions still ask |
+| `--yolo`               | Allow everything, including destructive actions                             |
+| _(default)_            | Ask before each gated action                                                |
+
+In non-interactive environments, pending approvals are denied. Use `--yes`, `--yolo`, or a permission rule when running in CI.
+
+### Permission config
+
+Global config: `~/.codefixer/permissions.json`  
+Project config: `.codefixer/permissions.json`
 
 ```json
 {
@@ -295,127 +360,246 @@ Permissions are loaded from `~/.codefixer/permissions.json` (global) and `.codef
 }
 ```
 
-Decisions are `allow`, `ask`, or `deny`. `tools` matches tool names, while `paths` matches the request target (file path, working directory, or process ID) using globs.
+Decisions are `allow`, `ask`, or `deny`. `tools` matches tool names; `paths` matches the request target using globs. Project rules are tighten-only: they can add `ask` or `deny`, but cannot grant `allow` beyond the global config.
 
-### Diff Previews
+### Diff previews
 
-Before applying `write_file`, `edit_file`, `insert_file`, `replace_lines`, `multi_edit`, or `apply_patch`, Codefixer prints a colored unified diff with added/removed line counts. Large diffs are truncated to keep the prompt readable.
+Before `write_file`, `edit_file`, `insert_file`, `replace_lines`, `multi_edit`, or `apply_patch`, Codefixer renders a colored unified diff with added/removed counts. Large diffs are truncated.
+
+### Structured git safety
+
+- Commands run through `execFile("git", argv)` with no shell string.
+- Only allowlisted git subcommands are permitted.
+- Flag-like refs and paths (`--force`, `HEAD~1`, `../`, absolute paths) are rejected.
+- Force-push, reset-hard, clean, rebase, and amend are not expressible through the git tools.
+- `git_commit` requires explicit paths or explicit `includeAllStaged: true`.
+- `git_worktree remove` refuses a dirty worktree unless `force: true` is approved.
 
 ---
 
-## Persistent History Management
+## Checkpoints, undo, and revert
 
-Codefixer includes **Persistent History Management** to ensure zero-risk code modifications. Every time the agent creates, edits, or deletes a file, a pre-mutation snapshot is captured in `.codefixer/history/blobs/` and recorded in `checkpoints.json`.
+Every file mutation is preceded by a content-addressed snapshot.
 
-### How It Works
+```mermaid
+sequenceDiagram
+  autonumber
+  participant T as Mutating tool
+  participant H as HistoryManager
+  participant B as Blob store
+  participant C as checkpoints.json
+  participant U as User
 
-- **Pre-Mutation Snapshots**: Before executing any file write, line replace, or deletion, the existing state is snapshotted using SHA-256 content hashing.
-- **Git Friendly**: Works cleanly alongside Git or in non-git directories. `.codefixer/` is ignored by default.
-- **Deterministic User Revert**: Revert actions are strictly user commands (`/undo`, `/revert`) handled directly by the REPL runtime—the LLM is never prompted to revert its own changes.
+  T->>H: snapshot before mutation
+  H->>B: write SHA-256 blob
+  H->>C: append checkpoint
+  T->>T: apply write/edit/delete
+  U->>H: /undo or /revert
+  H->>C: read checkpoint
+  H->>B: read blob
+  H->>T: restore file state
+```
 
-### Rollback Examples
+Storage lives under `.codefixer/history/`:
 
 ```text
-# 1. Ask the agent to modify code
-> Refactor logger format in src/utils/logger.ts
-⚡ edit_file(path: "src/utils/logger.ts")
-✓ Done — changed src/utils/logger.ts (1 change).
+.codefixer/
+  history/
+    blobs/<sha256>
+    checkpoints.json
+```
 
-# 2. Inspect checkpoints
-> /history
-Recent Checkpoints:
-  • [cp_1732304910_a1b2c3] 10:15:10 PM - edit_file: src/utils/logger.ts (~ src/utils/logger.ts)
+Rollback is user-driven and deterministic. The model is never asked to revert its own changes.
 
-# 3. Undo the change
-> /undo
-✓ Reverted change [cp_1732304910_a1b2c3]: src/utils/logger.ts
-
-# 4. Or revert to a specific message number
-> /revert 1
-✓ Reverted all changes from message 1 onward: src/utils/logger.ts
+```text
+❯ /history
+❯ /undo
+❯ /revert 2
+❯ /revert cp_1732304910_a1b2c3
+❯ /revert file src/parser.ts
 ```
 
 ---
 
-## Architecture & Tools
+## Tools
 
-Codefixer is organized around a clean **Microkernel Architecture**:
+The registry exposes **98 tools** with the default GitHub presets. The GitHub subset is preset-dependent.
 
-```
-src/
-├── core/
-│   ├── agent.ts       # Mirascope LLM call definition, provider registration & agent setup
-│   ├── kernel.ts      # Turn execution engine, intent routing & tool execution loop
-│   ├── models.ts      # Model configuration store, URL normalization & provider detection
-│   ├── history.ts     # Persistent history snapshot & checkpoint manager
-│   ├── worktree.ts    # Managed git worktree manifest & paths
-│   ├── registry.ts    # Extensible tool registry
-│   └── session.ts     # File read/write session cache
-├── tools/
-│   ├── fs.ts          # Filesystem tools (list_directory, read_file, write_file, edit_file, etc.)
-│   ├── shell.ts       # Shell tool (run_shell)
-│   ├── git.ts         # Allowlisted structured git tools & worktree management
-│   ├── finish.ts      # Turn termination tool (finish)
-│   └── index.ts       # Tool definitions & exports
-├── types/             # Domain interfaces (models, history, tools, TUI)
-├── ui/
-│   ├── tui.ts         # Full-screen terminal rendering engine
-│   ├── ansi.ts        # ANSI formatting & screen layout primitives
-│   └── banner.ts      # ASCII logo and welcome screen
-├── utils/             # Path normalization, JSON repair, logging & CLI helpers
-├── repl.ts            # REPL event loops (TUI and plain fallback)
-└── index.ts           # CLI binary entry point
-```
+### Filesystem
 
-### Registered Tools
+| Tool              | Purpose                                    |
+| ----------------- | ------------------------------------------ |
+| `list_directory`  | List files and folders                     |
+| `read_file`       | Read line-numbered file content            |
+| `read_many_files` | Batch-read multiple files                  |
+| `write_file`      | Create or overwrite a file                 |
+| `edit_file`       | Exact search-and-replace                   |
+| `insert_file`     | Insert content after a line                |
+| `replace_lines`   | Replace an inclusive line range            |
+| `delete_file`     | Delete with checkpointing                  |
+| `move_file`       | Move or rename                             |
+| `copy_file`       | Copy file or directory                     |
+| `apply_patch`     | Apply a unified diff                       |
+| `multi_edit`      | Multiple replacements in one atomic edit   |
+| `undo_edit`       | Revert the last edit or a file snapshot    |
+| `tree`            | ASCII directory tree                       |
+| `diff_files`      | Unified diff between files or against HEAD |
+| `file_info`       | Metadata without reading the whole file    |
 
-The agent has access to the following deterministic tools:
+### Search and code intelligence
 
-1. `list_directory`: Recursively inspects project trees.
-2. `read_file`: Reads file content with line numbers.
-3. `edit_file`: Performs targeted search-and-replace edits.
-4. `write_file`: Writes complete file contents or creates new files.
-5. `insert_file`: Inserts content at specific line numbers.
-6. `replace_lines`: Replaces ranges of line numbers.
-7. `delete_file`: Deletes files with automatic checkpointing.
-8. `run_shell`: Executes test runs, linting, and shell commands.
-9. `git_status`: Returns structured branch, upstream, ahead/behind, and change lists.
-10. `git_diff`: Returns per-file additions/deletions and unified patches, optionally staged.
-11. `git_log`: Returns structured commit history with explicit ref and path filters.
-12. `git_blame`: Returns line-level commit, author, and date metadata.
-13. `git_branch`: Lists branches or creates/switches a branch (no deletion).
-14. `git_commit`: Commits explicit paths with a message (no amend, no hooks bypass, no push).
-15. `git_worktree`: Manages isolated worktrees under `.codefixer/worktrees` with dirty-state protection.
-16. `finish`: Concludes multi-step tool turns with a concise summary.
+| Tool               | Purpose                             |
+| ------------------ | ----------------------------------- |
+| `glob`             | Find paths by pattern               |
+| `grep`             | Search file contents with regex     |
+| `file_outline`     | Extract symbols and line numbers    |
+| `semantic_search`  | Lexical relevance search            |
+| `list_definitions` | Find symbol definitions             |
+| `find_references`  | Find symbol usages                  |
+| `get_diagnostics`  | Run type checks or linters          |
+| `repo_map`         | Ranked repository symbol/import map |
 
-Git tools run allowlisted subcommands through `execFile` argv arrays (never a shell string), reject flag-like refs/paths, and prompt before any repository-state change.
+### LSP
 
-The list above is the core tool set. The registry also exposes code intelligence, LSP, web, browser, memory, environment, process, delegation, GitHub, and MCP tools. In Build mode these are callable and discoverable inside `codemode` via `searchTools(query)` and `describe(name)`; in Ask mode only the read-only subset is advertised.
+| Tool                   | Purpose                                        |
+| ---------------------- | ---------------------------------------------- |
+| `hover_info`           | Type signature and documentation at a position |
+| `go_to_implementation` | Find implementations of an interface or method |
+| `rename_symbol`        | Type-aware workspace rename                    |
+| `format_file`          | Format via language server or Prettier         |
+
+LSP tools start the external language server on demand. Missing binaries produce an actionable error.
+
+### Shell and process
+
+| Tool                   | Purpose                           |
+| ---------------------- | --------------------------------- |
+| `run_shell`            | Run a command                     |
+| `run_shell_background` | Start a long-running command      |
+| `kill_process`         | Stop a background process         |
+| `list_processes`       | List session processes and output |
+| `run_tests`            | Run tests with structured results |
+
+### Git
+
+| Tool           | Purpose                                       |
+| -------------- | --------------------------------------------- |
+| `git_status`   | Branch, upstream, ahead/behind, change groups |
+| `git_diff`     | Per-file stats and unified patches            |
+| `git_log`      | Structured commit history                     |
+| `git_blame`    | Line-level commit/author/date                 |
+| `git_branch`   | List, create, or switch branches              |
+| `git_commit`   | Commit explicit paths                         |
+| `git_worktree` | List, add, or remove managed worktrees        |
+
+### Web and browser
+
+| Tool                   | Purpose                                   |
+| ---------------------- | ----------------------------------------- |
+| `web_fetch`            | Fetch a URL via GET/POST                  |
+| `web_search`           | Search the web                            |
+| `http_request`         | Arbitrary HTTP request                    |
+| `browser_open`         | Open a URL in headless Chromium           |
+| `browser_screenshot`   | Capture a PNG                             |
+| `browser_console_logs` | Inspect console, page, and network errors |
+
+### Memory and tasks
+
+| Tool           | Purpose                         |
+| -------------- | ------------------------------- |
+| `memory_read`  | Read durable project memory     |
+| `memory_write` | Add, update, or remove memory   |
+| `todo_read`    | Read the session TODO list      |
+| `todo_write`   | Update the session TODO list    |
+| `scratchpad`   | Persistent notes and hypotheses |
+
+### Environment and advanced
+
+| Tool              | Purpose                                |
+| ----------------- | -------------------------------------- |
+| `env_info`        | OS, runtime, and toolchain information |
+| `get_env`         | Read an environment variable           |
+| `set_env`         | Set a session environment variable     |
+| `install_package` | Install npm/pnpm/yarn/pip dependencies |
+| `execute_sql`     | Run SQL against SQLite                 |
+| `delegate_task`   | Delegate an isolated research task     |
+| `schedule_task`   | Schedule a deferred task               |
+| `edit_notebook`   | Read or modify Jupyter cells           |
+
+### GitHub
+
+Up to 34 tools depending on `CODEFIXER_GITHUB_PRESET`; defaults are `code-review` and `pr-author`. Capabilities include pull requests, reviews, comments, commits, branches, files, checks, statuses, and code search. GitHub write tools are approval-gated.
+
+### MCP
+
+| Tool             | Purpose                                            |
+| ---------------- | -------------------------------------------------- |
+| `list_mcp_tools` | Discover servers, inspect one, or search the cache |
+| `call_mcp_tool`  | Call a tool on a connected server                  |
+
+### Control
+
+| Tool          | Purpose                     |
+| ------------- | --------------------------- |
+| `finish`      | End the turn with a summary |
+| `ask_user`    | Ask a clarifying question   |
+| `notify_user` | Send a progress update      |
+
+`finish`, `ask_user`, `notify_user`, and `codemode` are direct tools. Everything else is called inside `codemode`.
 
 ---
 
-## Development & Testing
+## Sessions, memory, and context
 
-Run unit tests via Node's native test runner with `tsx`:
+### Sessions
 
-```bash
-# Run all tests
-npm test
+Sessions are stored in `.codefixer/sessions.db` (SQLite).
 
-# Run tests in watch mode
-npx tsx --test --watch test/**/*.test.ts
-
-# Type-check and compile
-npm run build
+```text
+❯ /sessions
+❯ /session new "parser refactor"
+❯ /session load <id>
+❯ /session rename "new title"
+❯ /session rm <id>
+❯ /compact
 ```
+
+`/compact` summarizes older entries while keeping recent turns verbatim.
+
+### Project memory
+
+Durable facts live in `.codefixer/memory.md`:
+
+```text
+❯ /memory
+❯ /memory add commands npm test
+❯ /memory add conventions Use ESM imports with .js extensions
+❯ /memory rm <id>
+❯ /memory clear
+```
+
+Memory entries are capped at 300 characters. Likely secrets are rejected.
+
+### Context controls
+
+| Variable                   | Effect                              |
+| -------------------------- | ----------------------------------- |
+| `CODEFIXER_CONTEXT=off`    | Disable project memory and repo map |
+| `CODEFIXER_CONTEXT=memory` | Include memory but not the repo map |
+| `CODEFIXER_CONTEXT=full`   | Include memory and repo map         |
+| `CODEFIXER_CONTEXT_TOKENS` | Project-context token budget        |
+| `CODEFIXER_NUM_CTX`        | Total model context window          |
+
+The kernel compacts in tiers: prune old tool rounds, summarize older turns, drop the repo map, then hard-trim history.
 
 ---
 
-## MCP (Model Context Protocol) Bridge
+## MCP bridge
 
-Codefixer can connect to external MCP servers (Playwright, Postgres, GitHub, Jira, etc.) via stdio or Streamable HTTP/SSE without hardcoding integrations.
+Codefixer connects to MCP servers over stdio or HTTP/SSE without hardcoded integrations.
 
-Configure servers globally in `~/.codefixer/mcp.json` or per-project in `.codefixer/mcp.json`:
+Global: `~/.codefixer/mcp.json`  
+Project: `.codefixer/mcp.json`
 
 ```json
 {
@@ -432,17 +616,223 @@ Configure servers globally in `~/.codefixer/mcp.json` or per-project in `.codefi
   "settings": {
     "connectTimeoutMs": 15000,
     "callTimeoutMs": 60000,
-    "maxOutputChars": 20000
+    "maxOutputChars": 20000,
+    "idleTimeoutMs": 600000
   }
 }
 ```
 
-- **Lazy Discovery & Caching:** Servers are `"connect": "lazy"` by default (no processes spawned at startup). `list_mcp_tools({})` returns the configured server catalog, `list_mcp_tools({ server })` connects that server on demand and caches its tools in `~/.codefixer/mcp-cache.json`, and `list_mcp_tools({ query })` searches the cache without starting any process. Set `"connect": "eager"` or `"expose": "direct"` to connect at startup.
-- **Idle Reaper & Safety:** Unused lazy servers disconnect after `idleTimeoutMs` (default `600000` ms; `0` disables). Project `.codefixer/mcp.json` files require one-time SHA-256 trust confirmation; non-read-only MCP tool calls prompt for approval unless listed in `autoApprove`.
-- **REPL Commands:** `/mcp`, `/mcp tools [server]`, `/mcp reconnect <server>`, `/mcp disable <server>`.
+```mermaid
+stateDiagram-v2
+  [*] --> Idle
+  Idle --> Connecting: list_mcp_tools(server)
+  Connecting --> Connected: handshake + tools/list
+  Connecting --> Failed: timeout or error
+  Failed --> Connecting: /mcp reconnect
+  Connected --> Idle: idleTimeoutMs
+  Connected --> Disabled: /mcp disable
+  Disabled --> Connecting: /mcp reconnect
+```
+
+- Lazy by default: no process starts until a tool needs the server.
+- `list_mcp_tools({})` returns the catalog without connecting.
+- `list_mcp_tools({ server })` connects and caches tool schemas.
+- `list_mcp_tools({ query })` searches the cache without starting a process.
+- Project configs require one-time SHA-256 trust confirmation.
+- Non-read-only MCP calls prompt for approval unless listed in `autoApprove`.
+
+REPL commands:
+
+```text
+❯ /mcp
+❯ /mcp tools [server]
+❯ /mcp reconnect <server>
+❯ /mcp disable <server>
+```
+
+---
+
+## Evaluation harness
+
+The harness runs tasks in isolated temporary workspaces, verifies the result, and records model metrics.
+
+```mermaid
+flowchart LR
+  T["Task JSON"] --> L["loadEvalTasks"]
+  F["Fixture"] --> W["Isolated tmp workspace"]
+  L --> R["runEvalSuite"]
+  W --> R
+  R --> A["runTurn(model)"]
+  A --> D["detect changed files"]
+  D --> V["verifyCommand"]
+  V --> P["pass / fail"]
+  P --> S["summary + report JSON"]
+  S --> C["--compare baseline"]
+```
+
+```bash
+# Fast, deterministic self-check (no model calls)
+npm run eval -- --mock
+
+# Run selected models and tasks
+npm run eval -- --models qwen2.5-coder:7b,gpt-4o-mini --tasks bugfix-calc,tdd-greet
+
+# Compare against a previous report
+npm run eval -- --models qwen2.5-coder:7b --compare .codefixer/evals/eval-2026-01-01.json
+```
+
+Each task declares a fixture, prompt, optional verification command, forbidden files, optional text assertion, round limit, and timeout. The runner records pass rate, average tokens, tool accuracy, average rounds, and per-task failure reasons.
+
+Reports are written to `.codefixer/evals/` by default.
+
+---
+
+## CLI and REPL reference
+
+### CLI flags
+
+| Flag                       | Effect                                          |
+| -------------------------- | ----------------------------------------------- |
+| `--resume <id>`, `-r <id>` | Resume a saved session                          |
+| `--continue`, `-c`         | Resume the most recent session                  |
+| `--read-only`, `--ask`     | Ask mode: read-only tool surface                |
+| `--yes`, `-y`              | Allow writes/execution without prompting        |
+| `--yolo`                   | Allow everything, including destructive actions |
+
+### REPL commands
+
+| Command                         | Purpose                                |
+| ------------------------------- | -------------------------------------- |
+| `/help`                         | List commands                          |
+| `/configure-model`              | Add a provider/model                   |
+| `/models [name\|index]`         | List or switch models                  |
+| `/model [name]`                 | Show or switch the active model        |
+| `/messages`                     | List messages and change counts        |
+| `/sessions`                     | List saved sessions                    |
+| `/session new [title]`          | Create a session                       |
+| `/session load <id>`            | Load a session                         |
+| `/session rename <title>`       | Rename the active session              |
+| `/session rm <id>`              | Delete a session                       |
+| `/history`                      | Show recent checkpoints                |
+| `/undo`                         | Revert the latest change               |
+| `/revert <n>`                   | Revert changes from message `n` onward |
+| `/revert <id>`                  | Revert to a checkpoint                 |
+| `/revert file <path>`           | Restore one file                       |
+| `/memory`                       | List memory                            |
+| `/memory add [category] <text>` | Add memory                             |
+| `/memory rm <id>`               | Remove memory                          |
+| `/memory clear`                 | Clear memory                           |
+| `/mcp`                          | List MCP servers                       |
+| `/mcp tools [server]`           | Inspect MCP tools                      |
+| `/mcp reconnect <server>`       | Reconnect a server                     |
+| `/mcp disable <server>`         | Disable a server                       |
+| `/compact`                      | Summarize older session history        |
+| `/clear`                        | Clear the screen                       |
+| `exit`, `quit`                  | Exit                                   |
+
+### Keyboard shortcuts
+
+| Key                   | Action                            |
+| --------------------- | --------------------------------- |
+| `Enter`               | Send input or accept autocomplete |
+| `↑` / `↓`             | History or suggestions            |
+| `←` / `→`             | Move cursor                       |
+| `Tab`                 | Accept suggestion                 |
+| `Esc`                 | Close suggestions                 |
+| `PageUp` / `PageDown` | Scroll transcript                 |
+| `Ctrl+C`              | Clear line; exit when empty       |
+| `Ctrl+U`              | Clear line                        |
+| `Ctrl+A` / `Ctrl+E`   | Start/end of line                 |
+
+### `@` mentions
+
+Type `@` followed by a path to attach a file or directory preview to the next turn:
+
+```text
+❯ Refactor @src/parser.ts and update its callers
+```
+
+---
+
+## Development
+
+```bash
+npm run dev          # run from source with tsx
+npm run build        # type-check and compile to dist/
+npm test             # node:test suite
+npm run lint         # eslint
+npm run format       # prettier --write
+npm run format:check # prettier --check
+npm run eval -- --mock
+```
+
+The pre-commit hook runs `lint-staged` through Husky.
+
+For the full contributor workflow, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+## Project layout
+
+```text
+src/
+├── index.ts            CLI entry and flag parsing
+├── repl.ts             TUI and plain REPL loops
+├── loop.ts             Public turn API
+├── core/
+│   ├── agent.ts        Mirascope call and prompt
+│   ├── kernel.ts       Turn loop and limits
+│   ├── contextBudget.ts
+│   ├── projectContext.ts
+│   ├── history.ts      Checkpoints and rollback
+│   ├── sessionStore.ts SQLite sessions
+│   ├── models.ts
+│   ├── memory.ts
+│   ├── repomap.ts
+│   ├── registry.ts
+│   ├── session.ts
+│   └── worktree.ts
+├── codemode/           Sandbox, descriptors, discovery
+├── tools/              Tool definitions by capability
+├── mcp/                MCP config, connection, cache
+├── lsp/                Language server client
+├── browser/            Playwright manager
+├── ui/                 TUI, ANSI, approvals
+├── utils/              Permissions, paths, git, eval helpers
+├── types/              Shared domain types
+├── constants/          LSP and MCP constants
+└── eval/               Evaluation runner
+evals/
+├── tasks/              Eval task definitions
+└── fixtures/           Isolated fixture projects
+docs/
+└── ARCHITECTURE.md     Runtime and extension deep-dive
+```
+
+---
+
+## Troubleshooting
+
+| Symptom                         | Cause                        | Fix                                                                |
+| ------------------------------- | ---------------------------- | ------------------------------------------------------------------ |
+| `No model configured`           | No active model              | Run `/configure-model` or set `CODEFIXER_MODEL`                    |
+| Approvals denied in CI          | Non-interactive terminal     | Use `--yes`, `--yolo`, or permission rules                         |
+| `No language server configured` | Unsupported extension        | Use a supported language or install a server                       |
+| LSP tool fails to start         | Server binary missing        | Install the server shown in the error                              |
+| MCP server skipped              | Project config untrusted     | Approve the trust prompt or remove the config                      |
+| Context errors on a local model | Window too small             | Lower `CODEFIXER_CONTEXT_TOKENS` or set `CODEFIXER_CONTEXT=memory` |
+| Git tool refuses a ref          | Unsafe or unsupported syntax | Use a simple branch/tag/SHA                                        |
+| Worktree removal blocked        | Dirty worktree               | Commit/stash changes, or approve `force: true`                     |
+
+---
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) — runtime, tool surface, permissions, MCP, evaluation, extension points
+- [Contributing](CONTRIBUTING.md) — setup, standards, adding tools and eval tasks, PR checklist
 
 ---
 
 ## License
 
-ISC License. See package configuration for details.
+ISC. See [LICENSE](LICENSE).
