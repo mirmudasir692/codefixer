@@ -67,6 +67,7 @@ async function handleInput(
   trimmed: string,
   state: ReplState,
   onBusy?: (busy: boolean) => void,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   if (
     trimmed === "/exit" ||
@@ -683,7 +684,7 @@ async function handleInput(
 
   onBusy?.(true);
   try {
-    const { text, toolRounds } = await runTurn(trimmed, history);
+    const { text, toolRounds } = await runTurn(trimmed, history, signal ? { signal } : undefined);
     if (text) {
       logger.info("\n" + text + "\n");
     } else if (toolRounds > 0) {
@@ -701,8 +702,13 @@ async function handleInput(
       toolRounds,
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logger.error(msg);
+    const aborted = signal?.aborted || (err instanceof Error && err.message === "Turn aborted");
+    if (aborted) {
+      logger.info("\n⏹ Interrupted. Your draft is still in the input box.\n");
+    } else {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error(msg);
+    }
   } finally {
     onBusy?.(false);
   }
@@ -791,7 +797,15 @@ async function startTuiRepl(resumeSessionId?: string): Promise<void> {
       const input = await tui.prompt("Ask Codefixer anything…");
       if (exiting) break;
       const trimmed = input.trim();
-      if (await handleInput(trimmed, state, (busy) => tui.setBusy(busy))) break;
+      const controller = new AbortController();
+      tui.onInterrupt = () => controller.abort();
+      try {
+        if (await handleInput(trimmed, state, (busy) => tui.setBusy(busy), controller.signal)) {
+          break;
+        }
+      } finally {
+        tui.onInterrupt = null;
+      }
     }
   } finally {
     tui.destroy();

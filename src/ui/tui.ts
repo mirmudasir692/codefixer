@@ -2,12 +2,18 @@ import {
   ALT_SCREEN_OFF,
   ALT_SCREEN_ON,
   BOLD,
+  BRACKETED_PASTE_END,
+  BRACKETED_PASTE_OFF,
+  BRACKETED_PASTE_ON,
+  BRACKETED_PASTE_START,
   CLEAR_SCREEN,
   CLEAR_TO_EOL,
   HIDE_CURSOR,
   HOME,
   KITTY_KEYBOARD_OFF,
   KITTY_KEYBOARD_ON,
+  MOUSE_OFF,
+  MOUSE_ON,
   NO_REVERSE,
   RESET,
   REVERSE,
@@ -83,6 +89,52 @@ export function decodeKittyInput(data: string): string {
   );
 }
 
+/** Normalize clipboard text: CRLF/CR to LF, drop escapes/control characters, trim one trailing newline. */
+export function normalizePastedText(text: string): string {
+  const normalized = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+  return normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+}
+
+/**
+ * Detect an unbracketed multi-line paste. A lone Enter key arrives as a single
+ * "\r" chunk, while pasted text contains embedded line breaks (or a newline
+ * followed by more text), so it should be inserted instead of submitted.
+ */
+export function isPasteLikeChunk(data: string): boolean {
+  if (!data || !/[\r\n]/.test(data)) return false;
+  const plain = data.replace(/\x1b\[[0-9;?<>]*[A-Za-z~]/g, "");
+  const newlines = plain.match(/\r\n|[\r\n]/g) ?? [];
+  if (newlines.length > 1) return true;
+  const first = plain.search(/[\r\n]/);
+  return first !== -1 && first < plain.length - 1;
+}
+
+const MOUSE_SGR_SEQUENCE = /\x1b\[<\d+;\d+;\d+[Mm]/g;
+const MOUSE_X10_SEQUENCE = /\x1b\[M[\x20-\x7e]{3}/g;
+
+/** Number of wheel ticks in a data chunk (positive = up, negative = down). */
+export function decodeMouseWheel(data: string): number {
+  let delta = 0;
+  for (const match of data.matchAll(MOUSE_SGR_SEQUENCE)) {
+    const button = Number(match[0].slice(3).split(";")[0]);
+    if (button === 64) delta++;
+    else if (button === 65) delta--;
+  }
+  for (const match of data.matchAll(MOUSE_X10_SEQUENCE)) {
+    const button = match[0].charCodeAt(3) - 32;
+    if (button === 64) delta++;
+    else if (button === 65) delta--;
+  }
+  return delta;
+}
+
+function stripMouseSequences(data: string): string {
+  return data.replace(MOUSE_SGR_SEQUENCE, "").replace(MOUSE_X10_SEQUENCE, "");
+}
+
 export class Tui {
   private active = false;
   private transcript: string[] = [];
@@ -118,6 +170,9 @@ export class Tui {
   private hint = "";
   private hideSuggestions = false;
   private selectedSuggestionIndex = 0;
+  private pasting = false;
+  private pasteBuffer = "";
+  private lastEscapeAt = 0;
 
   public getMatchingCommands(): SlashCommand[] {
     if (!this.input.startsWith("/") || this.hideSuggestions) return [];
@@ -207,6 +262,7 @@ export class Tui {
   }
 
   public onExit: (() => void) | null = null;
+  public onInterrupt: (() => void) | null = null;
 
   public get isActive(): boolean {
     return this.active;
@@ -219,7 +275,9 @@ export class Tui {
     this.version = version;
     this.welcome = welcomeLines(version);
 
-    process.stdout.write(ALT_SCREEN_ON + HIDE_CURSOR + KITTY_KEYBOARD_ON);
+    process.stdout.write(
+      ALT_SCREEN_ON + HIDE_CURSOR + KITTY_KEYBOARD_ON + BRACKETED_PASTE_ON + MOUSE_ON,
+    );
     this.paintScreen();
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.resume();
@@ -237,7 +295,9 @@ export class Tui {
     process.stdout.off("resize", this.onResize);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
     process.stdin.pause();
-    process.stdout.write(KITTY_KEYBOARD_OFF + SHOW_CURSOR + ALT_SCREEN_OFF + RESET);
+    process.stdout.write(
+      MOUSE_OFF + BRACKETED_PASTE_OFF + KITTY_KEYBOARD_OFF + SHOW_CURSOR + ALT_SCREEN_OFF + RESET,
+    );
     this.pendingInput?.("");
     this.pendingConfirm?.(false);
     this.pendingChoice?.("no");
@@ -253,6 +313,7 @@ export class Tui {
     const mainW = cols - sidebarW;
     const maxWrapW = Math.max(30, mainW - 6);
 
+    const previousLength = this.transcript.length;
     for (const rawLine of text.replace(/\r\n/g, "\n").split("\n")) {
       const formatted = this.formatLine(rawLine);
       const wrapped = wrapText(formatted, maxWrapW);
@@ -260,10 +321,17 @@ export class Tui {
         this.transcript.push(wLine);
       }
     }
+    const added = this.transcript.length - previousLength;
     if (this.transcript.length > MAX_TRANSCRIPT_LINES) {
       this.transcript = this.transcript.slice(-MAX_TRANSCRIPT_LINES);
     }
-    this.scrollOffset = 0;
+    // Keep the user's scroll position anchored while the agent keeps printing.
+    if (this.scrollOffset > 0 && added > 0) {
+      this.scrollOffset = Math.min(
+        this.scrollOffset + added,
+        Math.max(0, this.transcript.length - 1),
+      );
+    }
     this.scheduleRender();
   }
 
@@ -301,6 +369,10 @@ export class Tui {
 
   public setBusy(busy: boolean): void {
     this.busy = busy;
+    if (!busy) {
+      this.lastEscapeAt = 0;
+      if (this.hint.startsWith("Press Esc again")) this.hint = "";
+    }
     if (busy && !this.spinnerTimer) {
       this.spinnerTimer = setInterval(() => {
         this.spinnerIndex = (this.spinnerIndex + 1) % SPINNER.length;
@@ -315,8 +387,9 @@ export class Tui {
 
   public prompt(placeholder = "Ask Codefixer anything…"): Promise<string> {
     this.placeholder = placeholder;
-    this.input = "";
-    this.cursor = 0;
+    // Preserve anything the user typed while the agent was running.
+    if (!this.input) this.cursor = 0;
+    this.cursor = Math.min(this.cursor, this.input.length);
     this.hint = "";
     this.hideSuggestions = false;
     this.selectedSuggestionIndex = 0;
@@ -355,23 +428,130 @@ export class Tui {
 
   private onData = (data: Buffer): void => {
     if (!this.active) return;
-    const s = decodeKittyInput(data.toString("utf8"));
-    if (this.pendingChoice) {
-      this.handleChoiceKey(s);
-    } else if (this.pendingConfirm) {
-      this.handleConfirmKey(s);
-    } else if (this.awaitingInput) {
-      this.handleInputKey(s);
-    } else if (s === "\x03" || s === "\x04") {
-      this.onExit?.();
+    let chunk = data.toString("utf8");
+
+    // Bracketed paste can be split across stdin chunks, so keep collecting
+    // until the end marker arrives.
+    if (this.pasting) {
+      const end = chunk.indexOf(BRACKETED_PASTE_END);
+      if (end === -1) {
+        this.pasteBuffer += chunk;
+        return;
+      }
+      this.pasteBuffer += chunk.slice(0, end);
+      this.commitPaste(this.pasteBuffer);
+      this.pasteBuffer = "";
+      this.pasting = false;
+      chunk = chunk.slice(end + BRACKETED_PASTE_END.length);
+    }
+
+    while (chunk.length > 0) {
+      const start = chunk.indexOf(BRACKETED_PASTE_START);
+      if (start === -1) {
+        this.handleDecodedInput(chunk);
+        return;
+      }
+      if (start > 0) this.handleDecodedInput(chunk.slice(0, start));
+      const rest = chunk.slice(start + BRACKETED_PASTE_START.length);
+      const end = rest.indexOf(BRACKETED_PASTE_END);
+      if (end === -1) {
+        this.pasting = true;
+        this.pasteBuffer = rest;
+        return;
+      }
+      this.commitPaste(rest.slice(0, end));
+      chunk = rest.slice(end + BRACKETED_PASTE_END.length);
     }
   };
+
+  private handleDecodedInput(raw: string): void {
+    let s = decodeKittyInput(raw);
+    if (!s) return;
+
+    const wheelTicks = decodeMouseWheel(s);
+    if (wheelTicks !== 0) this.scrollBy(wheelTicks * 3);
+    s = stripMouseSequences(s);
+    if (!s) return;
+
+    if (this.pendingChoice) {
+      this.handleChoiceKey(s);
+      return;
+    }
+    if (this.pendingConfirm) {
+      this.handleConfirmKey(s);
+      return;
+    }
+
+    // While the agent is running a bare Esc is the interrupt gesture; two
+    // presses (forwarded together or as separate chunks) abort the turn.
+    if (this.busy && /^\x1b+$/.test(s)) {
+      for (let i = 0; i < s.length; i++) this.registerInterruptEscape();
+      return;
+    }
+
+    if (this.busy || this.awaitingInput) {
+      if (isPasteLikeChunk(s)) {
+        this.commitPaste(s);
+      } else {
+        this.handleInputKey(s, this.awaitingInput);
+      }
+      return;
+    }
+
+    if (s === "\x03" || s === "\x04") this.onExit?.();
+  }
+
+  private registerInterruptEscape(): void {
+    const now = Date.now();
+    if (now - this.lastEscapeAt <= 1200) {
+      this.triggerInterrupt();
+      return;
+    }
+    this.lastEscapeAt = now;
+    this.hint = "Press Esc again to interrupt the running agent";
+    this.scheduleRender();
+  }
+
+  private triggerInterrupt(): void {
+    this.lastEscapeAt = 0;
+    this.hint = "Interrupting…";
+    this.scheduleRender();
+    this.onInterrupt?.();
+  }
+
+  private scrollBy(delta: number): void {
+    const max = Math.max(0, this.transcript.length - 1);
+    this.scrollOffset = Math.min(max, Math.max(0, this.scrollOffset + delta));
+    this.scheduleRender();
+  }
+
+  private commitPaste(text: string): void {
+    const value = normalizePastedText(text);
+    if (!value) return;
+
+    if (this.pendingChoice) {
+      if (this.choiceDestructive) this.choiceInput += value.replace(/\n/g, " ");
+      this.scheduleRender();
+      return;
+    }
+    if (this.pendingConfirm) {
+      if (this.confirmText.startsWith("Type")) this.confirmInput += value.replace(/\n/g, " ");
+      this.scheduleRender();
+      return;
+    }
+    if (!this.busy && !this.awaitingInput) return;
+
+    // Pasted newlines are always content, never a submit action.
+    this.insertText(value);
+    this.scheduleRender();
+  }
 
   private submitInput(): void {
     const resolve = this.pendingInput;
     const value = this.input.trimEnd();
     this.awaitingInput = false;
     this.pendingInput = null;
+    this.scrollOffset = 0;
     if (value) {
       this.commandHistory.push(value);
       const lines = value.split("\n");
@@ -569,15 +749,16 @@ export class Tui {
         this.cursor = this.input.length;
         break;
       case "\x1b[5~":
+      case "\x1b[5;2~":
       case "\x1b[1;5A":
-        this.scrollOffset = Math.min(
-          Math.max(0, this.transcript.length - 1),
-          this.scrollOffset + 5,
-        );
+      case "\x1b[1;2A":
+        this.scrollBy(5);
         break;
       case "\x1b[6~":
+      case "\x1b[6;2~":
       case "\x1b[1;5B":
-        this.scrollOffset = Math.max(0, this.scrollOffset - 5);
+      case "\x1b[1;2B":
+        this.scrollBy(-5);
         break;
       case "\x1b[Z":
         this.hint = `Active agent: ${this.sessions[0] ?? "codefixer"} (default)`;
@@ -585,7 +766,7 @@ export class Tui {
     }
   }
 
-  private handleInputKey(s: string): void {
+  private handleInputKey(s: string, allowSubmit = true): void {
     let i = 0;
     while (i < s.length) {
       const ch = s[i];
@@ -603,7 +784,7 @@ export class Tui {
           continue;
         }
 
-        const match = /^\x1b\[[0-9;?]*[A-Za-z~]/.exec(rest);
+        const match = /^\x1b\[[0-9;?<>]*[A-Za-z~]/.exec(rest);
         if (match) {
           this.handleEscape(match[0]);
           i += match[0].length;
@@ -626,12 +807,19 @@ export class Tui {
       }
 
       if (ch === "\r") {
-        this.handleEnter();
+        if (allowSubmit) {
+          this.handleEnter();
+        } else {
+          // Draft while the agent runs: never submit, just add a line.
+          this.insertNewline();
+          this.hint = "Agent is running — Enter adds a line. Press Esc twice to interrupt.";
+        }
       } else if (ch === "\n") {
         // Shift+Enter / Ctrl+J inserts a new line instead of submitting.
         this.insertNewline();
       } else if (ch === "\x03" || ch === "\x04") {
-        this.handleInterrupt();
+        if (!allowSubmit && this.busy) this.triggerInterrupt();
+        else this.handleInterrupt();
       } else if (ch === "\x7f" || ch === "\x08") {
         this.deleteBackward();
       } else if (ch === "\x15") {
@@ -863,7 +1051,11 @@ export class Tui {
           ? " " + paint(SPINNER[this.spinnerIndex] + " Thinking…", colors.accent, BOLD)
           : " " + paint("● Ready", colors.green);
         const left = " " + badge + spinner;
-        const right = paint("Ctrl+C exit  ·  /help", colors.dim) + " ";
+        const right =
+          paint(
+            this.busy ? "Esc×2 interrupt  ·  ↑↓ / wheel scroll" : "Ctrl+C exit  ·  /help",
+            colors.dim,
+          ) + " ";
         const space = Math.max(1, mainW - 1 - visualWidth(left) - visualWidth(right));
         mainText = left + " ".repeat(space) + right;
       } else if (suggestionHeight > 0 && y >= suggestionTop && y < inputTop) {
@@ -920,15 +1112,15 @@ export class Tui {
             mainText = "";
           }
         } else {
-          if (convIndex === convVisibleLines - 1 && this.hint) {
-            mainText = "  " + paint(this.hint, colors.orange);
-          } else if (convIndex === convVisibleLines - 1 && this.scrollOffset > 0) {
+          if (convIndex === convVisibleLines - 1 && this.scrollOffset > 0) {
             mainText =
               "  " +
               paint(
-                `▲ Scrolled up (${this.scrollOffset} lines) — PageDown to scroll to bottom`,
+                `▲ Scrolled up (${this.scrollOffset} lines) — PageDown / wheel down to return`,
                 colors.orange,
               );
+          } else if (convIndex === convVisibleLines - 1 && this.hint) {
+            mainText = "  " + paint(this.hint, colors.orange);
           } else {
             const total = this.transcript.length;
             const start = Math.max(0, total - convVisibleLines - this.scrollOffset);
@@ -998,7 +1190,10 @@ export class Tui {
 
         const branchPart = status.branch ? `⎇ ${status.branch}  ` : "";
         const cwdPart = status.cwd ? `📁 ${status.cwd}  ` : "";
-        const right = paint(cwdPart + branchPart + "↑/↓ history", colors.dim) + " ";
+        const shortcut = this.busy
+          ? "Esc×2 interrupt · PgUp/PgDn scroll"
+          : "↑/↓ history · PgUp/PgDn scroll";
+        const right = paint(cwdPart + branchPart + shortcut, colors.dim) + " ";
 
         const space = Math.max(1, mainW - 1 - visualWidth(left) - visualWidth(right));
         mainText = left + " ".repeat(space) + right;

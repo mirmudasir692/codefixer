@@ -78,13 +78,37 @@ export async function runTurn(
   const turnStartMs = Date.now();
   const maxRounds = options?.maxRounds ?? MAX_TOOL_ROUNDS;
   const signal = options?.signal;
+  const abortError = (): Error => new Error("Turn aborted");
   const throwIfAborted = (): void => {
     if (signal?.aborted) {
-      throw new Error("Turn aborted");
+      throw abortError();
     }
   };
+  // Race provider/tool work against the abort signal so a double-Esc returns
+  // control to the REPL immediately instead of waiting for the model to finish.
+  const abortable = <T>(promise: Promise<T>): Promise<T> => {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(abortError());
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => {
+        signal.removeEventListener("abort", onAbort);
+        reject(abortError());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (err: unknown) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
+  };
   throwIfAborted();
-  let currentProjectContext = await buildProjectContext({ modelName: MODEL_ID });
+  let currentProjectContext = await abortable(buildProjectContext({ modelName: MODEL_ID }));
   let currentHistory = history;
   let attachments = "";
   let workingHistory = "";
@@ -196,20 +220,24 @@ export async function runTurn(
   const callAgentSafely = async (inputText: string): Promise<AgentCallResponse> => {
     const promptHistory = compactAndCompose(inputText, budgetConfig);
     try {
-      const res = (await agent({
-        history: promptHistory,
-        input: inputText,
-      })) as unknown as AgentCallResponse;
+      const res = (await abortable(
+        agent({
+          history: promptHistory,
+          input: inputText,
+        }) as unknown as Promise<AgentCallResponse>,
+      )) as unknown as AgentCallResponse;
       recordResponseUsage(res);
       return res;
     } catch (err: unknown) {
       if (!isContextLengthError(err)) throw err;
       logger.warn("[context] Context limit hit (400); compacting and retrying...");
       const reducedHistory = compactAndCompose(inputText, emergencyConfig);
-      const res = (await agent({
-        history: reducedHistory,
-        input: inputText,
-      })) as unknown as AgentCallResponse;
+      const res = (await abortable(
+        agent({
+          history: reducedHistory,
+          input: inputText,
+        }) as unknown as Promise<AgentCallResponse>,
+      )) as unknown as AgentCallResponse;
       recordResponseUsage(res);
       return res;
     }
@@ -222,14 +250,18 @@ export async function runTurn(
     const maxOutputTokens = Math.max(400, Math.floor(budgetConfig.numCtx * 0.25));
     const cappedPayload = contextBudgetGuard.capToolOutputs(payload, maxOutputTokens);
     try {
-      const res = (await currentResponse.resume(cappedPayload)) as unknown as AgentCallResponse;
+      const res = (await abortable(
+        currentResponse.resume(cappedPayload),
+      )) as unknown as AgentCallResponse;
       recordResponseUsage(res);
       return res;
     } catch (err: unknown) {
       if (!isContextLengthError(err)) throw err;
       logger.warn("[context] Context limit hit on resume; truncating tool output and retrying...");
       const emergencyPayload = contextBudgetGuard.capToolOutputs(payload, 300);
-      const res = (await currentResponse.resume(emergencyPayload)) as unknown as AgentCallResponse;
+      const res = (await abortable(
+        currentResponse.resume(emergencyPayload),
+      )) as unknown as AgentCallResponse;
       recordResponseUsage(res);
       return res;
     }
@@ -359,7 +391,7 @@ export async function runTurn(
 
       let outputs: unknown;
       try {
-        outputs = await executeWithCodemodeHook(() => response.executeTools());
+        outputs = await abortable(executeWithCodemodeHook(() => response.executeTools()));
         const batchErr = extractToolError(outputs);
         if (batchErr) executionErrors++;
         for (const call of response.toolCalls) {
@@ -373,6 +405,7 @@ export async function runTurn(
           });
         }
       } catch (e: unknown) {
+        throwIfAborted();
         const err = e instanceof Error ? e : new Error(String(e));
         executionErrors += response.toolCalls.length;
         for (const call of response.toolCalls) {
@@ -528,7 +561,9 @@ export async function runTurn(
 
       try {
         executedThisRound++;
-        const out = await executeWithCodemodeHook(() => registry.execute(call.name, args));
+        const out = await abortable(
+          executeWithCodemodeHook(() => registry.execute(call.name, args)),
+        );
         const serializedOut = JSON.stringify(out).slice(0, 4000);
         executedCalls.set(callKey, serializedOut.slice(0, 2000));
         const outObj = out as { ok?: boolean } | null;
@@ -559,6 +594,7 @@ export async function runTurn(
         }
         results.push(`[${call.name} result]\n${serializedOut}`);
       } catch (e: unknown) {
+        throwIfAborted();
         const err = e instanceof Error ? e : new Error(String(e));
         executionErrors++;
         toolCallMetrics.push({

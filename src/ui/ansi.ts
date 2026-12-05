@@ -13,6 +13,16 @@ export const ALT_SCREEN_OFF = `${ESC}?1049l`;
 // modified keys such as Shift+Enter can be told apart from plain Enter.
 export const KITTY_KEYBOARD_ON = `${ESC}>1u`;
 export const KITTY_KEYBOARD_OFF = `${ESC}<u`;
+// Bracketed paste: terminals wrap pasted text in markers so embedded
+// newlines can be inserted literally instead of submitting the prompt.
+export const BRACKETED_PASTE_ON = `${ESC}?2004h`;
+export const BRACKETED_PASTE_OFF = `${ESC}?2004l`;
+export const BRACKETED_PASTE_START = `${ESC}200~`;
+export const BRACKETED_PASTE_END = `${ESC}201~`;
+// Mouse reporting: enables wheel scrolling of the transcript. SGR mode
+// (1006) is used so coordinates/buttons are unambiguous.
+export const MOUSE_ON = `${ESC}?1000h${ESC}?1006h`;
+export const MOUSE_OFF = `${ESC}?1000l${ESC}?1006l`;
 export const CLEAR_SCREEN = `${ESC}2J`;
 export const CLEAR_LINE = `${ESC}2K`;
 export const CLEAR_TO_EOL = `${ESC}K`;

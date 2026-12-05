@@ -752,18 +752,25 @@ Reports are written to `.codefixer/evals/` by default.
 
 ### Keyboard shortcuts
 
-| Key                   | Action                            |
-| --------------------- | --------------------------------- |
-| `Enter`               | Send input or accept autocomplete |
-| `Shift+Enter`         | Insert a new line                 |
-| `↑` / `↓`             | History or suggestions            |
-| `←` / `→`             | Move cursor                       |
-| `Tab`                 | Accept suggestion                 |
-| `Esc`                 | Close suggestions                 |
-| `PageUp` / `PageDown` | Scroll transcript                 |
-| `Ctrl+C`              | Clear line; exit when empty       |
-| `Ctrl+U`              | Clear line                        |
-| `Ctrl+A` / `Ctrl+E`   | Start/end of line                 |
+| Key                   | Action                                            |
+| --------------------- | ------------------------------------------------- |
+| `Enter`               | Send input or accept autocomplete                 |
+| `Shift+Enter`         | Insert a new line                                 |
+| `↑` / `↓`             | History or suggestions                            |
+| `←` / `→`             | Move cursor                                       |
+| `Tab`                 | Accept suggestion                                 |
+| `Esc`                 | Close suggestions                                 |
+| `Esc` `Esc`           | Interrupt the running agent (press twice quickly) |
+| `PageUp` / `PageDown` | Scroll transcript (mouse wheel also works)        |
+| `Ctrl+C`              | Clear line; interrupt the agent; exit when idle   |
+| `Ctrl+U`              | Clear line                                        |
+| `Ctrl+A` / `Ctrl+E`   | Start/end of line                                 |
+
+Pasted text is inserted literally: embedded newlines create new lines instead of
+submitting, and bracketed-paste mode keeps large multi-line clipboard content
+intact. While the agent is running you can keep editing a draft in the input box;
+`Enter` adds a line instead of submitting until the turn finishes or you
+interrupt it.
 
 > `Shift+Enter` requires a terminal that reports it separately from `Enter`.
 > Codefixer enables the Kitty keyboard protocol automatically and also accepts
