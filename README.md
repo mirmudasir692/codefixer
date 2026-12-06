@@ -8,6 +8,9 @@ Codefixer is a terminal coding agent powered by [Mirascope](https://mirascope.co
 
 It works with any OpenAI-compatible model endpoint, including local Ollama, LM Studio, and vLLM, plus hosted providers such as OpenAI, Groq, OpenRouter, Together, and DeepSeek.
 
+> [!IMPORTANT]
+> **Use a frontier model.** Codefixer drives its tools through **codemode**: the agent writes and executes JavaScript in a sandbox to call tools, chain observations, and recover from errors. That workflow demands strong code generation, instruction following, and long-context reasoning. Small or older local models will often fail to produce valid codemode, loop on errors, or ignore tool schemas. For reliable results, choose a current frontier model (for example a recent GPT, Claude, Gemini, or DeepSeek flagship model) rather than a small local model.
+
 ```text
 ❯ Fix the failing parser test and show me the diff
 
@@ -46,7 +49,7 @@ It works with any OpenAI-compatible model endpoint, including local Ollama, LM S
 
 - **Inspects before it edits.** The agent combines `glob`, `grep`, `file_outline`, `repo_map`, and LSP queries before touching code.
 - **Safe by default.** Mutations are approval-gated and snapshotted. `--read-only` / `--ask` removes write and shell tools from the advertised surface entirely.
-- **Model agnostic.** Configure any OpenAI-compatible endpoint from inside the REPL; switch models without restarting.
+- **Model agnostic.** Configure any OpenAI-compatible endpoint from inside the REPL; switch models without restarting. Because tools run through codemode, use a frontier model for dependable results.
 - **Mode-aware tool loading.** Build mode lists core tools and discovers specialized tools on demand. Ask mode advertises only read-only tools.
 - **Structured git.** Dedicated `git_status`, `git_diff`, `git_log`, `git_blame`, `git_branch`, `git_commit`, and `git_worktree` tools run allowlisted subcommands through `execFile` argv arrays, never a shell string.
 - **Zero-risk rollback.** Every file mutation is checkpointed by SHA-256. Use `/undo` or `/revert` at any time.
@@ -85,8 +88,8 @@ For internals, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ## Requirements
 
 - **Node.js `>= 22`**
-- **An OpenAI-compatible model endpoint**
-  - Local: Ollama on `http://localhost:11434`
+- **A frontier model on an OpenAI-compatible endpoint**
+  - Local: Ollama on `http://localhost:11434` (small models are not recommended, see [Models and providers](#models-and-providers))
   - Hosted: OpenAI, Groq, OpenRouter, Together, DeepSeek, or another compatible gateway
 - **Git** for the structured git tools
 - Optional toolchains
@@ -191,6 +194,10 @@ Useful first commands:
 ## Models and providers
 
 Codefixer talks to OpenAI-compatible `chat/completions` endpoints. Models are saved in `~/.codefixer/models.json` (override with `CODEFIXER_MODELS_PATH`).
+
+### Use frontier models only
+
+Codemode means the agent operates by generating and running JavaScript that calls your tools. That amplifies model quality: a weak model produces broken codemode, misuses tool arguments, or fails to recover, while a frontier model chains tools reliably. Treat small quantized local models as experimental only. The endpoints below are listed for compatibility, not as an endorsement of every model they can serve.
 
 ### Common endpoints
 
@@ -859,6 +866,7 @@ docs/
 | Symptom                         | Cause                        | Fix                                                                |
 | ------------------------------- | ---------------------------- | ------------------------------------------------------------------ |
 | `No model configured`           | No active model              | Run `/configure-model` or set `CODEFIXER_MODEL`                    |
+| Invalid codemode or tool errors | Weak or small local model    | Switch to a frontier model; codemode is demanding                  |
 | Approvals denied in CI          | Non-interactive terminal     | Use `--yes`, `--yolo`, or permission rules                         |
 | `No language server configured` | Unsupported extension        | Use a supported language or install a server                       |
 | LSP tool fails to start         | Server binary missing        | Install the server shown in the error                              |
