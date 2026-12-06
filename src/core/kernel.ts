@@ -15,6 +15,7 @@ import {
   extractToolError,
   toolCallKey,
   isContextLengthError,
+  looksLikeProgressUpdate,
 } from "../utils/index.js";
 import type {
   TurnResult,
@@ -25,6 +26,7 @@ import type {
 } from "../types/index.js";
 
 const MAX_TOOL_ROUNDS = 20;
+const MAX_CONTINUATIONS = 2;
 const MAX_FILE_MUTATIONS = 3;
 const MAX_REPEATED_FAILURES = 2;
 const DUPLICATE_CALL_NOTICE =
@@ -274,6 +276,7 @@ export async function runTurn(
   let stopReason: StopReason = null;
   let totalMutations = 0;
   let stalledRounds = 0;
+  let continuations = 0;
   const executedCalls = new Map<string, string>();
   const mutationCounts = new Map<string, number>();
   const changedFiles = new Set<string>();
@@ -462,7 +465,28 @@ export async function runTurn(
 
     const text = response.text() ?? "";
     const textCalls = extractTextToolCalls(text);
-    if (textCalls.length === 0) break;
+    if (textCalls.length === 0) {
+      // Weak local models often end a turn by narrating the next step
+      // ("Next, let's inspect…") instead of actually calling a tool. When the
+      // model stopped mid-task, nudge it to continue a few times instead of
+      // treating the narration as the final answer.
+      const madeNoProgress = wantsChange && totalMutations === 0;
+      const stoppedMidTask = (rounds > 0 && looksLikeProgressUpdate(text)) || madeNoProgress;
+      if (continuations < MAX_CONTINUATIONS && stoppedMidTask) {
+        continuations++;
+        logger.warn(`[kernel] Model stopped mid-task; requesting continuation ${continuations}`);
+        response = await resumeSafely(
+          response,
+          "You stopped before completing the task. Do not summarize yet and do not ask the user to continue. " +
+            "Take the next concrete step now by calling a tool. " +
+            (wantsChange
+              ? "The user asked for changes and no file has been modified yet: call the appropriate edit tool with the real new content."
+              : "Continue the investigation with the next tool call, then report what you found."),
+        );
+        continue;
+      }
+      break;
+    }
     if (++rounds > maxRounds) {
       stopReason = "round-limit";
       finished = true;

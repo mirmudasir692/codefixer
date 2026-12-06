@@ -25,7 +25,12 @@ export function createCodemodeTools(
 ): CodemodeBundle {
   const mode = options.mode ?? "build";
   const executor = new LocalVmExecutor({ timeoutMs: options.timeoutMs });
-  const descriptors = buildCodemodeToolDescriptors(DIRECT_CONTROL_TOOLS, toolRegistry, mode);
+  // `codemode` is registered into the shared registry after this bundle is
+  // built. On later rebuilds it is already present there, so exclude it here
+  // to prevent it from leaking back into its own descriptor list.
+  const excluded = new Set(DIRECT_CONTROL_TOOLS);
+  excluded.add("codemode");
+  const descriptors = buildCodemodeToolDescriptors(excluded, toolRegistry, mode);
   const description = buildCodemodeDescription(descriptors, mode);
   const browserCodeTool = createBrowserCodeTool({
     tools: descriptors,

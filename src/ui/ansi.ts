@@ -116,30 +116,42 @@ export function wrapText(text: string, width: number): string[] {
       continue;
     }
 
-    const plain = stripAnsi(rawLine);
-    const indentMatch = /^(?:\s*[-*•]\s+|\s+)/.exec(plain);
-    const prefix = indentMatch ? indentMatch[0] : "";
-    const indent = indentMatch ? " ".repeat(indentMatch[0].length) : "";
+    const ansiPrefix = /^(?:\x1b\[[0-9;?]*[ -/]*[@-~])*/.exec(rawLine)?.[0] ?? "";
+    const rest = rawLine.slice(ansiPrefix.length);
+    const plainRest = stripAnsi(rest);
+    const indentMatch = /^(?:\s*[-*•]\s+|\s+)/.exec(plainRest);
+    const visiblePrefix = indentMatch ? indentMatch[0] : "";
+    // Slice the prefix by its visible length from `rest` (which starts after
+    // any ANSI codes). Slicing `rawLine` directly by the plain-text prefix
+    // length would cut into the escape sequence and print fragments such as
+    // "38;2;78;167;252m" into the transcript.
+    const body = rest.slice(visiblePrefix.length);
+    const firstPrefix = ansiPrefix + visiblePrefix;
+    const continuationPrefix = ansiPrefix + " ".repeat(visiblePrefix.length);
 
-    const body = indentMatch ? rawLine.slice(prefix.length) : rawLine;
     const words = body.split(/\s+/).filter(Boolean);
-    let currentLine = prefix;
+    let currentLine = "";
+    let currentPrefix = firstPrefix;
 
     for (const word of words) {
-      const candidate = currentLine === prefix ? `${prefix}${word}` : `${currentLine} ${word}`;
+      const candidate = currentLine === "" ? `${currentPrefix}${word}` : `${currentLine} ${word}`;
       if (visualWidth(candidate) <= width) {
         currentLine = candidate;
-      } else {
-        if (currentLine && currentLine !== prefix) {
-          lines.push(currentLine);
-          currentLine = indent ? `${indent}${word}` : word;
+      } else if (currentLine !== "") {
+        lines.push(currentLine);
+        currentPrefix = continuationPrefix;
+        const next = `${currentPrefix}${word}`;
+        if (visualWidth(next) <= width) {
+          currentLine = next;
         } else {
-          lines.push(clip(candidate, width));
+          lines.push(clip(next, width));
           currentLine = "";
         }
+      } else {
+        lines.push(clip(candidate, width));
       }
     }
-    if (currentLine && currentLine !== prefix) {
+    if (currentLine !== "") {
       lines.push(currentLine);
     }
   }

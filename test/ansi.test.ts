@@ -90,4 +90,20 @@ describe("ANSI and Layout Utilities", () => {
     // Continuation lines should be indented
     assert.ok(wrapped[1].startsWith("    "));
   });
+
+  test("wrapText does not leak ANSI parameters when wrapping styled indented text", () => {
+    const styled = paint(
+      "  • agent.ts: The main TypeScript file for the agent kernel loop.",
+      colors.accent,
+    );
+    const wrapped = wrapText(styled, 35);
+    assert.ok(wrapped.length >= 2);
+    for (const line of wrapped) {
+      assert.ok(visualWidth(line) <= 35);
+      assert.ok(
+        !/;\d+(?:;\d+)*m/.test(stripAnsi(line)),
+        `escape-sequence fragment leaked into plain text: ${JSON.stringify(stripAnsi(line))}`,
+      );
+    }
+  });
 });

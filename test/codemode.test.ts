@@ -1,6 +1,9 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { LocalVmExecutor, createCodemodeTools } from "../src/codemode/index.js";
+import { ToolRegistry } from "../src/core/registry.js";
+import type { RegisteredTool } from "../src/types/index.js";
+import { z } from "zod";
 import {
   extractToolError,
   isCoreTool,
@@ -213,6 +216,39 @@ describe("createCodemodeTools", () => {
     assert.equal(payload.error ?? null, null);
     assert.equal(payload.result?.ok, true);
     assert.deepEqual(payload.result?.result, { described: true, foundAny: true });
+  });
+
+  test("does not leak a previously registered codemode tool back into its descriptors", async () => {
+    const localRegistry = new ToolRegistry();
+    localRegistry.register("codemode", {
+      name: "codemode",
+      description: "recursive codemode tool",
+      validator: z.object({ code: z.string() }),
+      tool: async () => ({ ok: true }),
+    } as unknown as RegisteredTool);
+
+    const { codemodeTool } = createCodemodeTools({}, localRegistry);
+    const raw = await codemodeTool.execute({
+      id: "test-recursion",
+      name: "codemode",
+      args: JSON.stringify({
+        code: `async () => {
+          const found = await codemode.searchTools("codemode");
+          return { names: found.matches.map((m) => m.name) };
+        }`,
+      }),
+    });
+
+    const payload = raw as {
+      result?: { ok: boolean; result: { names: string[] } };
+      error?: unknown;
+    };
+    assert.equal(payload.error ?? null, null);
+    assert.equal(payload.result?.ok, true);
+    assert.ok(
+      !payload.result?.result.names.includes("codemode"),
+      "codemode must not appear in its own tool descriptors",
+    );
   });
 
   test("maps permission modes to tool modes", () => {
