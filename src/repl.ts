@@ -800,7 +800,17 @@ async function startTuiRepl(resumeSessionId?: string): Promise<void> {
       const controller = new AbortController();
       tui.onInterrupt = () => controller.abort();
       try {
-        if (await handleInput(trimmed, state, (busy) => tui.setBusy(busy), controller.signal)) {
+        if (
+          await handleInput(
+            trimmed,
+            state,
+            (busy) => {
+              tui.setBusy(busy);
+              if (!busy) tui.cancelPendingApprovals();
+            },
+            controller.signal,
+          )
+        ) {
           break;
         }
       } finally {

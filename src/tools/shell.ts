@@ -21,8 +21,9 @@ export const runShellTool = llm.defineTool({
     cwd: z.string().default(".").describe("Working directory"),
   }),
   tool: async ({ command, cwd }): Promise<JsonValue> => {
+    let resolvedCwd: string;
     try {
-      assertInsideProject(cwd);
+      resolvedCwd = assertInsideProject(cwd);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -57,7 +58,7 @@ export const runShellTool = llm.defineTool({
 
     try {
       const { stdout, stderr } = await execAsync(command, {
-        cwd,
+        cwd: resolvedCwd,
         timeout: 30_000,
         maxBuffer: 1024 * 1024,
       });

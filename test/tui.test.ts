@@ -1,6 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
+  Tui,
   decodeKittyInput,
   decodeMouseWheel,
   isPasteLikeChunk,
@@ -51,6 +52,19 @@ describe("paste handling", () => {
     assert.equal(isPasteLikeChunk("line 1\nline 2"), true);
     assert.equal(isPasteLikeChunk("line 1\rline 2"), true);
     assert.equal(isPasteLikeChunk("line 1\nline 2\n"), true);
+  });
+});
+
+describe("pending approvals", () => {
+  test("cancelPendingApprovals resolves open prompts without allowing a tool", async () => {
+    const tui = new Tui();
+    const confirm = tui.confirm("Allow?");
+    const choice = tui.confirmChoice("Allow?");
+
+    tui.cancelPendingApprovals();
+
+    assert.equal(await confirm, false);
+    assert.equal(await choice, "no");
   });
 });
 

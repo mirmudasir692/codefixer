@@ -1,13 +1,36 @@
 import path from "node:path";
-import { readdirSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import type { FileSuggestion } from "../types/index.js";
 
+function isWithin(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+/**
+ * Resolve the farthest existing ancestor so non-existent targets created
+ * through a symlinked directory are checked against the symlink's real path.
+ */
+function canonicalPath(target: string): string {
+  let candidate = target;
+  while (true) {
+    try {
+      return realpathSync(candidate);
+    } catch (err: unknown) {
+      if ((err as { code?: string }).code !== "ENOENT") return target;
+      const parent = path.dirname(candidate);
+      if (parent === candidate) return target;
+      candidate = parent;
+    }
+  }
+}
+
 export function assertInsideProject(target: string, rootDir: string = process.cwd()): string {
-  const root = rootDir;
+  const root = path.resolve(rootDir);
   const cleaned =
     !target || target === "project-root" || target === "root" || target === "./" ? "." : target;
   const resolved = path.resolve(root, cleaned);
-  if (!resolved.startsWith(root)) {
+  if (!isWithin(root, resolved) || !isWithin(canonicalPath(root), canonicalPath(resolved))) {
     throw new Error(`Path "${target}" is outside project root.`);
   }
   return resolved;

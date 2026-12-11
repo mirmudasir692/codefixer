@@ -2,11 +2,12 @@ import { llm } from "mirascope";
 import { z } from "zod";
 import type { JsonValue } from "../types/index.js";
 import os from "node:os";
-import { exec } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { errorMessage, requestApproval } from "../utils/index.js";
+import { assertInsideProject, errorMessage, requestApproval } from "../utils/index.js";
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const SECRET_KEY_PATTERN = /(SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|AUTH|_KEY$|^KEY$)/i;
 
 function formatEnvValue(key: string, value: string): string {
@@ -145,16 +146,35 @@ export const installPackageTool = llm.defineTool({
     dev: z.boolean().default(false).describe("Install as dev dependency"),
   }),
   tool: async ({ packageName, packageManager, dev }): Promise<JsonValue> => {
-    let cmd = "";
-    if (packageManager === "npm") {
-      cmd = `npm install ${dev ? "-D " : ""}${packageName}`;
-    } else if (packageManager === "pnpm") {
-      cmd = `pnpm add ${dev ? "-D " : ""}${packageName}`;
-    } else if (packageManager === "yarn") {
-      cmd = `yarn add ${dev ? "--dev " : ""}${packageName}`;
-    } else if (packageManager === "pip") {
-      cmd = `pip install ${packageName}`;
+    const validName =
+      /^[A-Za-z0-9@._/+~^><=|*-]+$/.test(packageName) && !packageName.startsWith("-");
+    if (!validName) {
+      return {
+        ok: false,
+        packageName,
+        command: "",
+        stdout: "",
+        stderr: "",
+        error: `Invalid package name: ${packageName}`,
+      };
     }
+
+    let executable = "";
+    let argv: string[] = [];
+    if (packageManager === "npm") {
+      executable = "npm";
+      argv = ["install", ...(dev ? ["-D"] : []), packageName];
+    } else if (packageManager === "pnpm") {
+      executable = "pnpm";
+      argv = ["add", ...(dev ? ["-D"] : []), packageName];
+    } else if (packageManager === "yarn") {
+      executable = "yarn";
+      argv = ["add", ...(dev ? ["--dev"] : []), packageName];
+    } else if (packageManager === "pip") {
+      executable = "pip";
+      argv = ["install", packageName];
+    }
+    const cmd = `${executable} ${argv.join(" ")}`;
 
     const approval = await requestApproval({
       tool: "install_package",
@@ -177,7 +197,7 @@ export const installPackageTool = llm.defineTool({
     }
 
     try {
-      const { stdout, stderr } = await execAsync(cmd, {
+      const { stdout, stderr } = await execFileAsync(executable, argv, {
         cwd: process.cwd(),
         timeout: 120_000,
       });
@@ -211,6 +231,19 @@ export const executeSqlTool = llm.defineTool({
     query: z.string().describe("SQL query to execute"),
   }),
   tool: async ({ databasePath, query }): Promise<JsonValue> => {
+    let resolvedDb: string;
+    try {
+      resolvedDb = assertInsideProject(databasePath);
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        databasePath,
+        output: "",
+        stderr: null,
+        error: errorMessage(err),
+      };
+    }
+
     try {
       const approval = await requestApproval({
         tool: "execute_sql",
@@ -232,10 +265,11 @@ export const executeSqlTool = llm.defineTool({
         };
       }
 
-      // Execute via sqlite3 CLI
-      const safeQuery = query.replace(/"/g, '\\"');
-      const { stdout, stderr } = await execAsync(
-        `sqlite3 -header -column "${databasePath}" "${safeQuery}"`,
+      // Pass the path and query as argv entries so shell metacharacters in
+      // model-generated input are never interpreted as commands.
+      const { stdout, stderr } = await execFileAsync(
+        "sqlite3",
+        ["-header", "-column", resolvedDb, query],
         {
           cwd: process.cwd(),
           timeout: 15_000,

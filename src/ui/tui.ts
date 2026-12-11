@@ -367,6 +367,24 @@ export class Tui {
     this.scheduleRender();
   }
 
+  /**
+   * Resolve any approval prompt left open when a turn is interrupted. Without
+   * this, the stale resolver swallows the next keystroke and can allow a tool
+   * call belonging to the aborted turn.
+   */
+  public cancelPendingApprovals(): void {
+    const confirm = this.pendingConfirm;
+    const choice = this.pendingChoice;
+    this.pendingConfirm = null;
+    this.pendingChoice = null;
+    this.confirmInput = "";
+    this.choiceInput = "";
+    this.choiceDestructive = false;
+    confirm?.(false);
+    choice?.("no");
+    this.scheduleRender();
+  }
+
   public setBusy(busy: boolean): void {
     this.busy = busy;
     if (!busy) {

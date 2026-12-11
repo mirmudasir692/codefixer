@@ -2,12 +2,12 @@ import { llm } from "mirascope";
 import { z } from "zod";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { assertInsideProject, errorMessage, parseJsonWithSchema } from "../utils/index.js";
 import { executeGlob, executeGrep } from "./search.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export const semanticSearchTool = llm.defineTool({
   name: "semantic_search",
@@ -273,23 +273,21 @@ export const getDiagnosticsTool = llm.defineTool({
   }),
   tool: async ({ path: filePath, tool: checkTool }) => {
     try {
-      if (filePath) assertInsideProject(filePath);
+      const resolved = filePath ? assertInsideProject(filePath) : null;
       const cwd = process.cwd();
 
-      let command = "";
+      let argv: string[];
       if (
         checkTool === "eslint" ||
         (checkTool === "auto" && filePath && /\.(js|ts|tsx|jsx)$/.test(filePath))
       ) {
-        command = filePath
-          ? `npx eslint "${filePath}" --format json`
-          : `npx eslint . --format json`;
+        argv = ["eslint", resolved ?? ".", "--format", "json"];
       } else {
-        command = `npx tsc --noEmit --pretty false`;
+        argv = ["tsc", "--noEmit", "--pretty", "false"];
       }
 
       try {
-        const { stdout } = await execAsync(command, { cwd, timeout: 30_000 });
+        const { stdout } = await execFileAsync("npx", argv, { cwd, timeout: 30_000 });
         return {
           ok: true,
           hasErrors: false,

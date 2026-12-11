@@ -13,6 +13,7 @@ import {
   mutationPath,
   runWithCodemodeHook,
   extractToolError,
+  extractToolOutputErrors,
   toolCallKey,
   isContextLengthError,
   looksLikeProgressUpdate,
@@ -395,18 +396,23 @@ export async function runTurn(
       let outputs: unknown;
       try {
         outputs = await abortable(executeWithCodemodeHook(() => response.executeTools()));
-        const batchErr = extractToolError(outputs);
-        if (batchErr) executionErrors++;
-        for (const call of response.toolCalls) {
+        // Mirascope returns ToolOutput[] here, not a single result object.
+        // Inspect each entry so a failed native call is not recorded as a
+        // success just because the array itself has no `ok` field.
+        const callErrors = extractToolOutputErrors(outputs, response.toolCalls.length);
+        const batchErr = callErrors.find((error): error is string => Boolean(error)) ?? null;
+        if (batchErr) executionErrors += callErrors.filter(Boolean).length;
+        response.toolCalls.forEach((call, index) => {
+          const error = callErrors[index];
           toolCallMetrics.push({
             name: call.name,
             source: "native",
             schemaValid: true,
-            succeeded: !batchErr,
+            succeeded: !error,
             duplicate: false,
-            ...(batchErr ? { error: batchErr } : {}),
+            ...(error ? { error } : {}),
           });
-        }
+        });
       } catch (e: unknown) {
         throwIfAborted();
         const err = e instanceof Error ? e : new Error(String(e));

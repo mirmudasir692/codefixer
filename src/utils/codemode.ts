@@ -76,6 +76,23 @@ export function extractToolError(result: unknown): string | null {
   return typeof error === "string" && error.length > 0 ? error : "Tool returned ok: false";
 }
 
+/**
+ * Mirascope's native tool batch returns `ToolOutput[]`. Inspect each entry so
+ * a failed call is not silently recorded as a success just because the array
+ * itself has no `ok: false` field.
+ */
+export function extractToolOutputErrors(outputs: unknown, callCount: number): Array<string | null> {
+  const list = Array.isArray(outputs) ? outputs : [];
+  return Array.from({ length: callCount }, (_, index) => {
+    const output = list[index] as { error?: unknown; result?: unknown } | undefined;
+    if (!output) return null;
+    if (output.error) {
+      return output.error instanceof Error ? output.error.message : String(output.error);
+    }
+    return extractToolError(output.result);
+  });
+}
+
 export function toolCallKey(name: string, args: unknown): string {
   return `${name}:${JSON.stringify(args ?? null)}`;
 }

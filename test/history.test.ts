@@ -133,6 +133,34 @@ describe("Persistent History Management", () => {
     assert.equal(await readFile(testFile, "utf-8"), "initial content v1");
   });
 
+  test("revertFile consumes snapshots so it can walk back several versions", async () => {
+    await manager.snapshot(testFile, "edit 1");
+    await writeFile(testFile, "version two", "utf-8");
+    await manager.snapshot(testFile, "edit 2");
+    await writeFile(testFile, "version three", "utf-8");
+
+    assert.equal((await manager.revertFile(testFile)).ok, true);
+    assert.equal(await readFile(testFile, "utf-8"), "version two");
+
+    assert.equal((await manager.revertFile(testFile)).ok, true);
+    assert.equal(await readFile(testFile, "utf-8"), "initial content v1");
+
+    assert.equal((await manager.revertFile(testFile)).ok, false);
+    assert.equal((await manager.getCheckpoints()).length, 0);
+  });
+
+  test("restoreSnapshot ignores paths outside the project root", async () => {
+    await manager.snapshot(testFile, "edit");
+    const checkpoints = await manager.getCheckpoints();
+    checkpoints[0].files[0].path = "../../escaped.txt";
+    const manifest = path.join(tempDir, ".codefixer", "history", "checkpoints.json");
+    await mkdir(path.dirname(manifest), { recursive: true });
+    await writeFile(manifest, JSON.stringify(checkpoints), "utf-8");
+
+    const result = await manager.revertLast();
+    assert.equal(result.ok, false);
+  });
+
   test("revertToMessage reverts changes from that message onward", async () => {
     manager.beginMessage(1);
     await manager.snapshot(testFile, "msg1 edit");

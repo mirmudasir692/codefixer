@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { JsonValue } from "../types/index.js";
 import { readFile, writeFile, rename, cp, readdir, stat, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   assertInsideProject,
@@ -15,7 +15,7 @@ import {
 import { historyManager } from "../core/history.js";
 import { markWritten } from "../core/session.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export const moveFileTool = llm.defineTool({
   name: "move_file",
@@ -647,7 +647,7 @@ export const diffFilesTool = llm.defineTool({
 
       // Git diff mode
       try {
-        const { stdout } = await execAsync(`git diff HEAD -- "${pathA}"`, {
+        const { stdout } = await execFileAsync("git", ["diff", "HEAD", "--", resolvedA], {
           cwd: process.cwd(),
           timeout: 10_000,
         });

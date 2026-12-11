@@ -116,8 +116,9 @@ export const writeFileTool = llm.defineTool({
     content: z.string().describe("Full file content"),
   }),
   tool: async ({ path: filePath, content }): Promise<JsonValue> => {
+    let resolved: string;
     try {
-      assertInsideProject(filePath);
+      resolved = assertInsideProject(filePath);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -131,7 +132,7 @@ export const writeFileTool = llm.defineTool({
     let existingContent = "";
     let existingSize = 0;
     try {
-      existingContent = await readFile(filePath, "utf-8");
+      existingContent = await readFile(resolved, "utf-8");
       exists = true;
       existingSize = existingContent.length;
     } catch {}
@@ -201,8 +202,8 @@ export const writeFileTool = llm.defineTool({
     }
 
     try {
-      await historyManager.snapshot(filePath, `write_file: ${filePath}`);
-      await writeFile(filePath, content, "utf-8");
+      await historyManager.snapshot(resolved, `write_file: ${filePath}`);
+      await writeFile(resolved, content, "utf-8");
       markWritten(filePath);
       return {
         ok: true,
@@ -238,8 +239,9 @@ export const editFileTool = llm.defineTool({
       .describe("If true, replace every occurrence of old_string."),
   }),
   tool: async ({ path: filePath, old_string, new_string, replace_all }): Promise<JsonValue> => {
+    let resolved: string;
     try {
-      assertInsideProject(filePath);
+      resolved = assertInsideProject(filePath);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -252,7 +254,7 @@ export const editFileTool = llm.defineTool({
 
     let content: string;
     try {
-      content = await readFile(filePath, "utf-8");
+      content = await readFile(resolved, "utf-8");
     } catch (err: unknown) {
       return {
         ok: false,
@@ -332,8 +334,8 @@ export const editFileTool = llm.defineTool({
     }
 
     try {
-      await historyManager.snapshot(filePath, `edit_file: ${filePath}`);
-      await writeFile(filePath, newContent, "utf-8");
+      await historyManager.snapshot(resolved, `edit_file: ${filePath}`);
+      await writeFile(resolved, newContent, "utf-8");
       return {
         ok: true,
         path: filePath,
@@ -370,8 +372,9 @@ export const insertFileTool = llm.defineTool({
     content: z.string().describe("Text to insert (can be multi-line)"),
   }),
   tool: async ({ path: filePath, after_line, content }): Promise<JsonValue> => {
+    let resolved: string;
     try {
-      assertInsideProject(filePath);
+      resolved = assertInsideProject(filePath);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -386,7 +389,7 @@ export const insertFileTool = llm.defineTool({
 
     let raw: string;
     try {
-      raw = await readFile(filePath, "utf-8");
+      raw = await readFile(resolved, "utf-8");
     } catch (err: unknown) {
       return {
         ok: false,
@@ -452,9 +455,9 @@ export const insertFileTool = llm.defineTool({
     }
 
     try {
-      await historyManager.snapshot(filePath, `insert_file: ${filePath}`);
+      await historyManager.snapshot(resolved, `insert_file: ${filePath}`);
       const newContent = updated.join("\n");
-      await writeFile(filePath, newContent, "utf-8");
+      await writeFile(resolved, newContent, "utf-8");
       markWritten(filePath);
       return {
         ok: true,
@@ -493,8 +496,9 @@ export const replaceLinesTool = llm.defineTool({
     new_content: z.string().describe("Replacement text (empty string deletes the range)"),
   }),
   tool: async ({ path: filePath, start_line, end_line, new_content }): Promise<JsonValue> => {
+    let resolved: string;
     try {
-      assertInsideProject(filePath);
+      resolved = assertInsideProject(filePath);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -521,7 +525,7 @@ export const replaceLinesTool = llm.defineTool({
 
     let raw: string;
     try {
-      raw = await readFile(filePath, "utf-8");
+      raw = await readFile(resolved, "utf-8");
     } catch (err: unknown) {
       return {
         ok: false,
@@ -588,9 +592,9 @@ export const replaceLinesTool = llm.defineTool({
     }
 
     try {
-      await historyManager.snapshot(filePath, `replace_lines: ${filePath}`);
+      await historyManager.snapshot(resolved, `replace_lines: ${filePath}`);
       const newContent = updated.join("\n");
-      await writeFile(filePath, newContent, "utf-8");
+      await writeFile(resolved, newContent, "utf-8");
       markWritten(filePath);
       return {
         ok: true,
@@ -622,8 +626,9 @@ export const deleteFileTool = llm.defineTool({
     path: z.string().describe("File path to delete"),
   }),
   tool: async ({ path: filePath }): Promise<JsonValue> => {
+    let resolved: string;
     try {
-      assertInsideProject(filePath);
+      resolved = assertInsideProject(filePath);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -651,8 +656,8 @@ export const deleteFileTool = llm.defineTool({
     }
 
     try {
-      await historyManager.snapshot(filePath, `delete_file: ${filePath}`);
-      await unlink(filePath);
+      await historyManager.snapshot(resolved, `delete_file: ${filePath}`);
+      await unlink(resolved);
       return {
         ok: true,
         path: filePath,

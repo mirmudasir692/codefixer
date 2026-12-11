@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { Checkpoint, FileSnapshot, HistoryService, RevertResult } from "../types/index.js";
-import { assertInsideProject, parseJsonWithSchema, runGit } from "../utils/index.js";
+import { assertInsideProject, errorMessage, parseJsonWithSchema, runGit } from "../utils/index.js";
 
 const FileSnapshotSchema = z.object({
   path: z.string(),
@@ -123,14 +123,19 @@ export class HistoryManager implements HistoryService {
       return { ok: false, filesReverted: [], error: "No checkpoints available to revert." };
     }
 
-    const last = checkpoints.pop()!;
+    const last = checkpoints[checkpoints.length - 1];
     const filesReverted: string[] = [];
 
-    for (const snap of last.files) {
-      await this.restoreSnapshot(snap);
-      filesReverted.push(snap.path);
+    try {
+      for (const snap of last.files) {
+        await this.restoreSnapshot(snap);
+        filesReverted.push(snap.path);
+      }
+    } catch (err: unknown) {
+      return { ok: false, filesReverted: [], error: errorMessage(err) };
     }
 
+    checkpoints.pop();
     await this.saveCheckpoints(checkpoints);
     return { ok: true, checkpointId: last.id, filesReverted };
   }
@@ -148,11 +153,15 @@ export class HistoryManager implements HistoryService {
     const toRevert = checkpoints.slice(targetIdx).reverse();
     const filesRevertedSet = new Set<string>();
 
-    for (const cp of toRevert) {
-      for (const snap of cp.files) {
-        await this.restoreSnapshot(snap);
-        filesRevertedSet.add(snap.path);
+    try {
+      for (const cp of toRevert) {
+        for (const snap of cp.files) {
+          await this.restoreSnapshot(snap);
+          filesRevertedSet.add(snap.path);
+        }
       }
+    } catch (err: unknown) {
+      return { ok: false, filesReverted: [], error: errorMessage(err) };
     }
 
     const remaining = checkpoints.slice(0, targetIdx);
@@ -178,11 +187,15 @@ export class HistoryManager implements HistoryService {
     const toRevert = checkpoints.slice(targetIdx).reverse();
     const filesRevertedSet = new Set<string>();
 
-    for (const cp of toRevert) {
-      for (const snap of cp.files) {
-        await this.restoreSnapshot(snap);
-        filesRevertedSet.add(snap.path);
+    try {
+      for (const cp of toRevert) {
+        for (const snap of cp.files) {
+          await this.restoreSnapshot(snap);
+          filesRevertedSet.add(snap.path);
+        }
       }
+    } catch (err: unknown) {
+      return { ok: false, filesReverted: [], error: errorMessage(err) };
     }
 
     await this.saveCheckpoints(checkpoints.slice(0, targetIdx));
@@ -200,10 +213,20 @@ export class HistoryManager implements HistoryService {
     const checkpoints = await this.getCheckpoints();
 
     for (let i = checkpoints.length - 1; i >= 0; i--) {
-      const snap = checkpoints[i].files.find((f) => f.path === relPath);
-      if (snap) {
-        await this.restoreSnapshot(snap);
-        return { ok: true, checkpointId: checkpoints[i].id, filesReverted: [relPath] };
+      const checkpoint = checkpoints[i];
+      const snapIdx = checkpoint.files.findIndex((f) => f.path === relPath);
+      if (snapIdx !== -1) {
+        try {
+          await this.restoreSnapshot(checkpoint.files[snapIdx]);
+        } catch (err: unknown) {
+          return { ok: false, filesReverted: [], error: errorMessage(err) };
+        }
+        // Consume the restored snapshot so a second /revert file walks back
+        // to the previous version instead of reporting success with no change.
+        checkpoint.files.splice(snapIdx, 1);
+        if (checkpoint.files.length === 0) checkpoints.splice(i, 1);
+        await this.saveCheckpoints(checkpoints);
+        return { ok: true, checkpointId: checkpoint.id, filesReverted: [relPath] };
       }
     }
 
@@ -211,13 +234,17 @@ export class HistoryManager implements HistoryService {
   }
 
   private async restoreSnapshot(snap: FileSnapshot): Promise<void> {
-    const resolved = path.resolve(this.rootDir, snap.path);
+    // The manifest is user-editable, so never trust a stored path or blob name.
+    const resolved = assertInsideProject(snap.path, this.rootDir);
 
     if (snap.state === "created") {
       try {
         await unlink(resolved);
       } catch {}
     } else if (snap.backupBlobPath) {
+      if (!/^[a-f0-9]{64}$/.test(snap.backupBlobPath)) {
+        throw new Error(`Invalid checkpoint blob name: ${snap.backupBlobPath}`);
+      }
       const blobPath = path.join(this.blobsDir, snap.backupBlobPath);
       const original = await readFile(blobPath, "utf-8");
       await mkdir(path.dirname(resolved), { recursive: true });

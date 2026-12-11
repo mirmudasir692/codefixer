@@ -156,10 +156,13 @@ npm run dev
 
    ```text
    ❯ /configure-model
-   Model URL: http://localhost:11434/v1
-   API Key: (leave blank for local)
-   Model Name: qwen2.5-coder:7b
+   Model URL: https://api.deepseek.com/v1
+   API Key: sk-...
+   Model Name: deepseek-chat
    ```
+
+   Local endpoints such as Ollama work too, but codemode needs a frontier model;
+   see [Models and providers](#models-and-providers).
 
 3. Ask a question or request a change:
 
@@ -217,9 +220,9 @@ Codemode means the agent operates by generating and running JavaScript that call
 ```text
 ❯ /models
 ❯ /models 2
-❯ /models qwen2.5-coder:7b
+❯ /models deepseek-chat
 ❯ /model
-❯ /model gpt-4o-mini
+❯ /model gpt-4o
 ```
 
 `/configure-model` writes the URL, API key, and model name to the local models file. Treat that file as a secret.
@@ -399,6 +402,13 @@ Before `write_file`, `edit_file`, `insert_file`, `replace_lines`, `multi_edit`, 
 - Force-push, reset-hard, clean, rebase, and amend are not expressible through the git tools.
 - `git_commit` requires explicit paths or explicit `includeAllStaged: true`.
 - `git_worktree remove` refuses a dirty worktree unless `force: true` is approved.
+
+### Execution sandbox
+
+- Generated codemode runs in a Node `vm` context with no `process`, `require`, or dynamic code generation. Host capabilities are exposed through VM-created wrappers, so model code cannot reach host constructors to escape the sandbox.
+- Paths are resolved against the project root with `path.relative` containment checks and symlink resolution; sibling-prefix and `..` paths are rejected.
+- Diagnostic, SQL, package-install, and file-diff commands are built as argument arrays (`execFile`) rather than shell strings, so model-generated paths and queries cannot inject commands.
+- Destructive shell commands are classified by executable and flags (in any order), including chained commands and `find -delete`; they still require confirmation in `--yes` mode.
 
 ---
 
@@ -700,10 +710,10 @@ flowchart LR
 npm run eval -- --mock
 
 # Run selected models and tasks
-npm run eval -- --models qwen2.5-coder:7b,gpt-4o-mini --tasks bugfix-calc,tdd-greet
+npm run eval -- --models deepseek-chat,gpt-4o --tasks bugfix-calc,tdd-greet
 
 # Compare against a previous report
-npm run eval -- --models qwen2.5-coder:7b --compare .codefixer/evals/eval-2026-01-01.json
+npm run eval -- --models deepseek-chat --compare .codefixer/evals/eval-2026-01-01.json
 ```
 
 Each task declares a fixture, prompt, optional verification command, forbidden files, optional text assertion, round limit, and timeout. The runner records pass rate, average tokens, tool accuracy, average rounds, and per-task failure reasons.

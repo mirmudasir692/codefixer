@@ -37,8 +37,9 @@ export const runShellBackgroundTool = llm.defineTool({
     cwd: z.string().default(".").describe("Working directory relative to project root"),
   }),
   tool: async ({ command, cwd }): Promise<JsonValue> => {
+    let resolvedCwd: string;
     try {
-      assertInsideProject(cwd);
+      resolvedCwd = assertInsideProject(cwd);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -73,7 +74,7 @@ export const runShellBackgroundTool = llm.defineTool({
 
     try {
       const child = spawn(command, {
-        cwd,
+        cwd: resolvedCwd,
         shell: true,
         detached: false,
         stdio: ["ignore", "pipe", "pipe"],

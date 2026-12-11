@@ -6,6 +6,7 @@ import type { RegisteredTool } from "../src/types/index.js";
 import { z } from "zod";
 import {
   extractToolError,
+  extractToolOutputErrors,
   isCoreTool,
   isToolAllowedInMode,
   runWithCodemodeHook,
@@ -20,6 +21,29 @@ describe("codemode utils", () => {
     assert.equal(extractToolError({ ok: true }), null);
     assert.equal(extractToolError("text"), null);
     assert.equal(extractToolError(null), null);
+  });
+
+  test("extractToolOutputErrors inspects each ToolOutput entry", () => {
+    const outputs = [
+      { type: "tool_output", id: "1", name: "a", result: { ok: true }, error: null },
+      {
+        type: "tool_output",
+        id: "2",
+        name: "b",
+        result: "boom",
+        error: new Error("boom"),
+      },
+      {
+        type: "tool_output",
+        id: "3",
+        name: "c",
+        result: { ok: false, error: "denied by user" },
+        error: null,
+      },
+    ];
+
+    assert.deepEqual(extractToolOutputErrors(outputs, 3), [null, "boom", "denied by user"]);
+    assert.deepEqual(extractToolOutputErrors({ ok: false }, 1), [null]);
   });
 
   test("toolCallKey is stable for identical calls", () => {
@@ -68,6 +92,39 @@ describe("LocalVmExecutor", () => {
 
     const evalOut = await executor.execute(`async () => eval("1 + 1")`, {});
     assert.ok(evalOut.error, "Expected eval() to fail when codeGeneration.strings is false");
+  });
+
+  test("does not leak host realm constructors through injected functions", async () => {
+    const executor = new LocalVmExecutor({ timeoutMs: 2000 });
+    const out = await executor.execute(
+      `async () => {
+        const attempts = [];
+        for (const fn of [codemode.add, console.log, setTimeout]) {
+          try {
+            attempts.push(fn.constructor("return typeof process")());
+          } catch {
+            attempts.push("blocked");
+          }
+        }
+        try {
+          attempts.push(Array.constructor("return typeof process")());
+        } catch {
+          attempts.push("blocked");
+        }
+        return attempts;
+      }`,
+      { add: async () => 1 },
+    );
+
+    assert.equal(out.error, undefined);
+    assert.deepEqual(out.result, ["blocked", "blocked", "blocked", "blocked"]);
+  });
+
+  test("keeps console logs working after wrapping host helpers", async () => {
+    const executor = new LocalVmExecutor({ timeoutMs: 2000 });
+    const out = await executor.execute(`async () => { console.warn("wrapped", 1); return 7; }`, {});
+    assert.equal(out.result, 7);
+    assert.deepEqual(out.logs, ["[warn] wrapped 1"]);
   });
 
   test("enforces timeout on hanging promises", async () => {
